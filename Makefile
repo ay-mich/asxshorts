@@ -1,12 +1,12 @@
 # Makefile for asxshorts package development
-.PHONY: help install deps test lint format security pre-commit build clean ci
+.PHONY: help install deps deps-dev test lint format type-check security pre-commit docs build clean ci
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 # Dependencies
 install: ## Install dev dependencies
-	uv sync --extra dev
+	uv sync --extra dev --extra pandas --extra polars
 
 deps: ## Export production dependencies to requirements.txt
 	uv export --format requirements-txt --no-dev --output-file requirements.txt
@@ -39,13 +39,17 @@ pre-commit: ## Install and run pre-commit
 	uv run pre-commit install
 	uv run pre-commit run --all-files
 
+# Documentation
+docs: ## Generate API documentation with pdoc
+	uv run pdoc asxshorts -o site
+
 # Build
 build: ## Build the package
 	uv build
 
 # Clean
 clean: ## Clean build artifacts
-	rm -rf build/ dist/ *.egg-info/ .pytest_cache/ htmlcov/ .mypy_cache/ .ruff_cache/
+	rm -rf build/ dist/ *.egg-info/ .pytest_cache/ htmlcov/ coverage.xml .coverage site/ .mypy_cache/ .ruff_cache/
 
 # CI
 ci: deps deps-dev lint type-check security test build ## Run full CI pipeline
