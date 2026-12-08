@@ -410,3 +410,63 @@ class TestRangeResult:
                 total_records=0,
                 total_fetch_time_ms=-1.0,  # Must be >= 0
             )
+
+    def test_success_rate_and_len(self):
+        """Test success_rate property and __len__ helper."""
+        partial = RangeResult(
+            start_date=date(2024, 1, 15),
+            end_date=date(2024, 1, 18),
+            total_records=10,
+            successful_dates=[date(2024, 1, 15), date(2024, 1, 17)],
+            failed_dates=[date(2024, 1, 16), date(2024, 1, 18)],
+            total_fetch_time_ms=100.0,
+        )
+        assert partial.success_rate == 50.0
+        assert len(partial) == 2
+
+        full = RangeResult(
+            start_date=date(2024, 1, 15),
+            end_date=date(2024, 1, 16),
+            total_records=5,
+            successful_dates=[date(2024, 1, 15), date(2024, 1, 16)],
+            failed_dates=[],
+            total_fetch_time_ms=50.0,
+        )
+        assert full.success_rate == 100.0
+        assert len(full) == 2
+
+
+class TestPlatformDefaultCacheDir:
+    """Test platform-specific default cache directory resolution."""
+
+    def test_darwin_default_cache_dir(self, monkeypatch):
+        """Test macOS default cache directory."""
+        monkeypatch.setattr("platform.system", lambda: "Darwin")
+        assert _platform_default_cache_dir() == str(
+            Path.home() / "Library" / "Caches" / "asxshorts"
+        )
+
+    def test_linux_default_cache_dir(self, monkeypatch):
+        """Test Linux default cache directory with and without XDG_CACHE_HOME."""
+        monkeypatch.setattr("platform.system", lambda: "Linux")
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+        assert _platform_default_cache_dir() == str(
+            Path.home() / ".cache" / "asxshorts"
+        )
+
+        monkeypatch.setenv("XDG_CACHE_HOME", "/tmp/custom-xdg")
+        assert _platform_default_cache_dir() == str(
+            Path("/tmp/custom-xdg") / "asxshorts"
+        )
+
+    def test_windows_default_cache_dir(self, monkeypatch):
+        """Test Windows default cache directory using LOCALAPPDATA and APPDATA."""
+        monkeypatch.setattr("platform.system", lambda: "Windows")
+        monkeypatch.setenv("LOCALAPPDATA", "/tmp/localappdata")
+        monkeypatch.setenv("APPDATA", "/tmp/roaming")
+        assert _platform_default_cache_dir() == str(
+            Path("/tmp/localappdata") / "asxshorts"
+        )
+
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+        assert _platform_default_cache_dir() == str(Path("/tmp/roaming") / "asxshorts")
