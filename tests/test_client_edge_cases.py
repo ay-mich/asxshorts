@@ -115,6 +115,23 @@ def test_fetch_with_retry_rate_limit_no_header(mock_session, mock_resolver):
             client._fetch_with_retry("https://example.com/test.csv")
 
 
+def test_fetch_with_retry_rate_limit_non_numeric_header(mock_session, mock_resolver):
+    """Test fetch with retry encountering rate limit with HTTP-date Retry-After header."""
+    mock_response = Mock()
+    mock_response.status_code = 429
+    mock_response.headers = {"Retry-After": "Wed, 21 Oct 2025 07:28:00 GMT"}
+    mock_session.get.return_value = mock_response
+
+    with patch("asxshorts.client.CacheManager"):
+        client = ShortsClient(session=mock_session, resolver=mock_resolver)
+
+        with pytest.raises(
+            RateLimitError, match="Rate limited, retry after 60s"
+        ) as exc_info:
+            client._fetch_with_retry("https://example.com/test.csv")
+        assert exc_info.value.retry_after == 60
+
+
 def test_fetch_with_retry_request_exception(mock_session, mock_resolver):
     """Test fetch with retry encountering request exceptions."""
     mock_session.get.side_effect = [

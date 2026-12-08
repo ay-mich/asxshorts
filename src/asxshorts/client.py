@@ -111,7 +111,11 @@ class ShortsClient:
 
                 # Handle rate limiting
                 if response.status_code == 429:
-                    retry_after = int(response.headers.get("Retry-After", 60))
+                    raw_retry_after = response.headers.get("Retry-After", "60")
+                    try:
+                        retry_after = int(raw_retry_after)
+                    except (TypeError, ValueError):
+                        retry_after = 60
                     raise RateLimitError(
                         f"Rate limited, retry after {retry_after}s", retry_after
                     )
