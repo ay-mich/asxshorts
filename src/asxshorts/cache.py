@@ -50,7 +50,7 @@ class CacheManager:
         while time.time() - start_time < timeout:
             try:
                 # Try to create lock file exclusively
-                with Path(lock_path).open("x") as f:
+                with lock_path.open("x") as f:
                     f.write(str(os.getpid()))
                 logger.debug(f"Acquired lock for {d}")
                 return True
@@ -114,7 +114,7 @@ class CacheManager:
                 tmp_file.write(content)
 
             # Atomic move
-            tmp_path.rename(cache_path)
+            tmp_path.replace(cache_path)
             logger.debug(f"Cached data for {d} ({len(content)} bytes)")
 
         except OSError as e:

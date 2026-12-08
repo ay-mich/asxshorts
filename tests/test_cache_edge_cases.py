@@ -141,11 +141,11 @@ def test_write_cached_os_error(cache_manager):
 
 
 def test_write_cached_rename_failure(cache_manager):
-    """Test write cached with rename failure."""
+    """Test write cached with replace failure."""
     test_date = date(2024, 1, 15)
 
-    # Mock os.rename to raise OSError
-    with patch("os.rename", side_effect=OSError("Permission denied")):
+    # Mock os.replace to raise OSError
+    with patch("os.replace", side_effect=OSError("Permission denied")):
         with pytest.raises(CacheError, match="Failed to write cache"):
             cache_manager.write_cached(test_date, b"test data")
 
@@ -164,13 +164,23 @@ def test_write_cached_temp_file_cleanup(cache_manager):
     Path(mock_tmp_file.name).touch()
 
     with patch("tempfile.NamedTemporaryFile", return_value=mock_tmp_file):
-        with patch("os.rename", side_effect=OSError("Permission denied")):
+        with patch("os.replace", side_effect=OSError("Permission denied")):
             with patch("os.unlink") as mock_unlink:
                 with pytest.raises(CacheError):
                     cache_manager.write_cached(test_date, b"test data")
 
                 # Verify temp file cleanup was attempted
                 mock_unlink.assert_called()
+
+
+def test_write_cached_overwrites_existing(cache_manager):
+    """Test that write_cached cleanly replaces an existing cache file."""
+    test_date = date(2024, 1, 15)
+    cache_manager.write_cached(test_date, b"old content")
+    cache_manager.write_cached(test_date, b"new content")
+
+    assert cache_manager.read_cached(test_date) == b"new content"
+    assert list(cache_manager.cache_dir.glob("*.tmp")) == []
 
 
 def test_clear_cache_os_error(cache_manager):
