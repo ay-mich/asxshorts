@@ -237,14 +237,9 @@ def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]
                 record["report_date"] = report_date.strftime("%Y-%m-%d")
 
                 # Type coercion for numeric columns
-                if "short_sold" in record:
-                    record["short_sold"] = coerce_to_int(record["short_sold"])
-
-                if "issued_shares" in record:
-                    record["issued_shares"] = coerce_to_int(record["issued_shares"])
-
-                if "percent_short" in record:
-                    record["percent_short"] = coerce_to_float(record["percent_short"])
+                record["short_sold"] = coerce_to_int(record["short_sold"])
+                record["issued_shares"] = coerce_to_int(record["issued_shares"])
+                record["percent_short"] = coerce_to_float(record["percent_short"])
 
                 # Clean up ASX code
                 if record.get("asx_code"):

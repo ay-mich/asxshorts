@@ -98,7 +98,7 @@ class AsicResolver:
                 if not found_date:
                     continue
 
-                if found_date not in (date_str_dash, date_str_yyyymmdd, date_str_dash):
+                if found_date not in (date_str_dash, date_str_yyyymmdd):
                     # Format mismatch: also compare raw digits
                     raw_digits = found_date.replace("-", "")
                     if raw_digits != date_str_yyyymmdd:
