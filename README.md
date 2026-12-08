@@ -5,9 +5,15 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/asxshorts.svg)](https://pypi.org/project/asxshorts/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ay-mich/asxshorts/blob/main/LICENSE)
 
-ASX Shorts is a Python library and CLI for downloading ASIC's daily aggregate short position reports for ASX-listed securities. Fetch one report or an inclusive date range, work with validated records or pandas and Polars DataFrames, and reuse downloaded CSVs through a local cache.
+Turn ASIC’s daily short position reports into data you can query. ASX Shorts is a Python library and CLI for building short-interest datasets for ASX-listed securities.
 
-[API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](https://github.com/ay-mich/asxshorts/tree/main/examples) · [Changelog](https://github.com/ay-mich/asxshorts/blob/main/CHANGELOG.md)
+- **Pull a day or a date range.** Download one daily report or collect a history in one call. Range results identify dates with and without data.
+- **Start analysing immediately.** Work with typed Python records, optional pandas or Polars DataFrames, or JSON for a downstream job.
+- **Reuse downloaded reports.** A local CSV cache saves repeat downloads when you rerun a notebook or extend a dataset.
+
+![ASX Shorts fetches 659 records from ASIC and prints a typed record as JSON](docs/demo/daily-report.png)
+
+[Watch the CLI walkthrough](https://raw.githubusercontent.com/ay-mich/asxshorts/main/docs/demo/terminal-demo.mp4) · [API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](examples/) · [Changelog](CHANGELOG.md)
 
 ## Install
 
@@ -50,6 +56,8 @@ asxshorts range 2024-01-15 2024-01-19 --output data.json
 asxshorts cache stats
 asxshorts cache cleanup --max-age 30
 ```
+
+![ASX Shorts exports 3,251 records across five dates to JSON](docs/demo/range-export.png)
 
 Run `asxshorts --help` for more commands and options.
 
