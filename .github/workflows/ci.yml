@@ -15,15 +15,6 @@ on:
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [ main ]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'README.md'
-      - 'pyproject.toml'
-      - 'requirements*.txt'
-      - 'uv.lock'
-      - 'Makefile'
-      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
