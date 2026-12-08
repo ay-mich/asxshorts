@@ -13,7 +13,11 @@ Turn ASIC’s daily short position reports into data you can query. ASX Shorts i
 
 ![ASX Shorts fetches 659 records from ASIC and prints a typed record as JSON](docs/demo/daily-report.png)
 
-[Watch the CLI walkthrough](https://raw.githubusercontent.com/ay-mich/asxshorts/main/docs/demo/terminal-demo.mp4) · [API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](examples/) · [Changelog](CHANGELOG.md)
+[API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](examples/) · [Changelog](CHANGELOG.md)
+
+**CLI walkthrough**
+
+![Fetch a daily report; Inspect a security; Export a trading week; Check the local cache](docs/demo/terminal-demo.gif)
 
 ## Install
 
