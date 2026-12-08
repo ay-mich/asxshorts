@@ -1,7 +1,9 @@
 # asxshorts
 
+[![CI](https://github.com/ay-mich/asxshorts/actions/workflows/ci.yml/badge.svg)](https://github.com/ay-mich/asxshorts/actions/workflows/ci.yml)
 [![PyPI version](https://badge.fury.io/py/asxshorts.svg)](https://badge.fury.io/py/asxshorts)
 [![Python versions](https://img.shields.io/pypi/pyversions/asxshorts.svg)](https://pypi.org/project/asxshorts/)
+[![Docs](https://img.shields.io/badge/docs-pdoc-blue.svg)](https://ay-mich.github.io/asxshorts/asxshorts.html)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Lightweight Python client to download official ASIC short position daily CSVs across a date range, with local caching.
@@ -16,7 +18,7 @@ Lightweight Python client to download official ASIC short position daily CSVs ac
 - 📊 **Multiple Formats**: Typed models + dicts, optional pandas/polars adapters
 - 🖥️ **CLI Interface**: Command-line tool for quick data access
 - 🛡️ **Type Safe**: Full type hints and mypy compatibility
-- ⚡ **Minimal Dependencies**: Only requires `requests`, `python-dateutil`, and `typer`
+- ⚡ **Minimal Dependencies**: Only requires `requests`, `python-dateutil`, `pydantic`, `pydantic-settings`, `typer`, and `rich`
 
 ## Installation
 
@@ -25,13 +27,13 @@ Lightweight Python client to download official ASIC short position daily CSVs ac
 pip install asxshorts
 
 # With pandas support
-pip install asxshorts[pandas]
+pip install "asxshorts[pandas]"
 
 # With polars support
-pip install asxshorts[polars]
+pip install "asxshorts[polars]"
 
 # Development installation
-pip install asxshorts[dev]
+pip install "asxshorts[dev]"
 ```
 
 ## Quick Start
@@ -51,12 +53,12 @@ print(f"Found {res.record_count} records (from_cache={res.from_cache})")
 
 # Fetch data for a date range
 rng = client.fetch_range(
-    start=date(2024, 1, 15),
-    end=date(2024, 1, 19)
+    start_date=date(2024, 1, 15),
+    end_date=date(2024, 1, 19),
 )
 print(f"Total records: {rng.total_records}")
 
-# Each record is a dictionary with normalized fields
+# Each record is a validated ShortRecord model
 for record in res.records[:3]:
     d = record.report_date
     print(f"{d}: {record.asx_code} - {record.percent_short}")
@@ -65,6 +67,7 @@ for record in res.records[:3]:
 ### Pandas Integration
 
 ```python
+from datetime import date
 from asxshorts.adapters import create_pandas_adapter, to_pandas
 
 # Create pandas adapter
@@ -74,19 +77,20 @@ adapter = create_pandas_adapter()
 df = adapter.fetch_day_df(date(2024, 1, 15))
 print(df.head())
 
-# Or convert existing records
-df2 = to_pandas([r.model_dump() for r in res.records])
+# Or convert existing records (accepts ShortRecord instances or dicts)
+df2 = to_pandas(res.records)
 
 # Date range as DataFrame
 df = adapter.fetch_range_df(
     start=date(2024, 1, 15),
-    end=date(2024, 1, 19)
+    end=date(2024, 1, 19),
 )
 ```
 
 ### Polars Integration
 
 ```python
+from datetime import date
 from asxshorts.adapters import create_polars_adapter, to_polars
 
 # Create polars adapter
@@ -96,8 +100,8 @@ adapter = create_polars_adapter()
 df = adapter.fetch_day_df(date(2024, 1, 15))
 print(df.head())
 
-# Or convert existing records
-df2 = to_polars([r.model_dump() for r in res.records])
+# Or convert existing records (accepts ShortRecord instances or dicts)
+df2 = to_polars(res.records)
 ```
 
 ### Command Line Interface
@@ -128,13 +132,13 @@ asxshorts cache cleanup --max-age 30
 
 ```bash
 # Custom cache directory
-export asxshorts_CACHE_DIR="/path/to/cache"
+export ASXSHORTS_CACHE_DIR="/path/to/cache"
 
 # Custom base URL
-export asxshorts_BASE_URL="https://download.asic.gov.au"
+export ASXSHORTS_BASE_URL="https://download.asic.gov.au"
 
 # Custom user agent
-export asxshorts_USER_AGENT="MyApp/1.0"
+export ASXSHORTS_USER_AGENT="MyApp/1.0"
 ```
 
 ### Client Configuration
@@ -167,7 +171,10 @@ Each record contains the following normalized fields:
 
 ## Caching
 
-- Files are cached in `~/.cache/asxshorts/` by default
+- Files are stored in a platform-specific cache directory by default:
+  - **macOS**: `~/Library/Caches/asxshorts/`
+  - **Linux**: `$XDG_CACHE_HOME/asxshorts/` (fallback `~/.cache/asxshorts/`)
+  - **Windows**: `%LOCALAPPDATA%\asxshorts\` (fallback `%APPDATA%\asxshorts\`)
 - Cache uses atomic writes with file locking for thread safety
 - Cached files are named by date: `2024-01-15.csv`
 - Use `force=True` to bypass cache and fetch fresh data
@@ -175,13 +182,14 @@ Each record contains the following normalized fields:
 ## Error Handling
 
 ```python
+from datetime import date
 from asxshorts import ShortsClient
 from asxshorts.errors import NotFoundError, FetchError, RateLimitError
 
 client = ShortsClient()
 
 try:
-    records = client.fetch_day(date(2024, 1, 15))
+    result = client.fetch_day(date(2024, 1, 15))
 except NotFoundError:
     print("No data available for this date")
 except RateLimitError as e:
@@ -192,11 +200,11 @@ except FetchError as e:
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines, and feel free to submit a Pull Request.
 
 ## License
 
-MIT License - see LICENSE file for details.
+MIT License - see [LICENSE](LICENSE) for details.
 
 ---
 
