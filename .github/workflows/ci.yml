@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
     paths:
@@ -42,9 +43,13 @@ jobs:
         run: |
           uv run ruff format --check src/ tests/
           uv run ruff check src/ tests/
+      - name: Type check (mypy)
+        run: uv run mypy src/
+      - name: Security scan (bandit)
+        run: uv run bandit -r src/
       - name: Tests
-        run: |
-          uv run pytest -q --cov=src --cov-report=xml
-      - name: Build package
+        run: uv run pytest -q
+      - name: Build and verify package metadata
         run: |
           uv build
+          uv run twine check dist/*
