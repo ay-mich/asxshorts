@@ -392,3 +392,68 @@ def test_main_function():
 
         main()
         mock_app.assert_called_once()
+
+
+def test_range_alias_command(runner, sample_range_result):
+    """Test 'range' alias delegates to fetch-range."""
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client_class.return_value = mock_client
+        mock_client.fetch_range.return_value = sample_range_result
+
+        result = runner.invoke(app, ["range", "2024-01-10", "2024-01-12"])
+
+        assert result.exit_code == 0
+        assert "Found 2 total records" in result.stdout
+        mock_client.fetch_range.assert_called_once_with(
+            date(2024, 1, 10), date(2024, 1, 12), force=False
+        )
+
+
+def test_cache_subcommands(runner):
+    """Test 'cache stats', 'cache clear', and 'cache cleanup' aliases."""
+    mock_stats = Mock()
+    mock_stats.path = "/tmp/cache"
+    mock_stats.count = 3
+    mock_stats.size_bytes = 2048
+
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client_class.return_value = mock_client
+        mock_client.cache_stats.return_value = mock_stats
+
+        stats_result = runner.invoke(app, ["cache", "stats"])
+        assert stats_result.exit_code == 0
+        assert "Files: 3" in stats_result.stdout
+
+        clear_result = runner.invoke(app, ["cache", "clear", "--yes"])
+        assert clear_result.exit_code == 0
+        assert "Cache cleared" in clear_result.stdout
+        mock_client.clear_cache.assert_called_once()
+
+        cleanup_result = runner.invoke(app, ["cache", "cleanup", "--max-age", "14"])
+        assert cleanup_result.exit_code == 0
+        assert "older than 14 days" in cleanup_result.stdout
+        mock_client.cleanup_cache.assert_called_once_with(14)
+
+
+def test_fetch_not_found_weekend_and_publish_lag_notes(runner):
+    """Test helpful notes for weekend dates and recent dates within publish lag."""
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client.settings.publish_lag_days = 7
+        mock_client_class.return_value = mock_client
+
+        # Historical Saturday -> weekend note
+        weekend_date = date(2024, 1, 6)
+        mock_client.fetch_day.side_effect = NotFoundError(weekend_date)
+        weekend_result = runner.invoke(app, ["fetch", "2024-01-06"])
+        assert weekend_result.exit_code == 1
+        assert "not published on weekends" in weekend_result.stderr
+
+        # Today's date -> publish lag note
+        today = date.today()
+        mock_client.fetch_day.side_effect = NotFoundError(today)
+        recent_result = runner.invoke(app, ["fetch", "today"])
+        assert recent_result.exit_code == 1
+        assert "5 - 7 day lag" in recent_result.stderr

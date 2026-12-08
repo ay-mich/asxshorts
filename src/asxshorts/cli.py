@@ -232,14 +232,22 @@ def fetch_range(
 # Provide alias 'range' to match README examples
 @app.command(name="range")
 def range_alias(
-    start_date: str,
-    end_date: str,
-    output: Path | None = typer.Option(None, "--output", "-o"),
-    force: bool = typer.Option(False, "--force", "-f"),
-    cache_dir: str | None = typer.Option(None, "--cache-dir"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
+    start_date: str = typer.Argument(..., help="Start date (YYYY-MM-DD format)"),
+    end_date: str = typer.Argument(..., help="End date (YYYY-MM-DD format)"),
+    output: Path | None = typer.Option(
+        None, "--output", "-o", help="Output file path (JSON format)"
+    ),
+    force: bool = typer.Option(
+        False, "--force", "-f", help="Force refresh, bypass cache"
+    ),
+    cache_dir: str | None = typer.Option(
+        None, "--cache-dir", help="Custom cache directory"
+    ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Enable verbose logging"
+    ),
 ) -> None:
-    """Alias for fetch-range for compatibility with README."""
+    """Fetch short selling data for a date range (alias for fetch-range)."""
     fetch_range(
         start_date=start_date,
         end_date=end_date,
@@ -271,7 +279,11 @@ def cache_info(
 
 # Add as subcommand: cache stats
 @cache_app.command(name="stats")
-def cache_stats_cmd(cache_dir: str | None = typer.Option(None, "--cache-dir")) -> None:
+def cache_stats_cmd(
+    cache_dir: str | None = typer.Option(
+        None, "--cache-dir", help="Custom cache directory"
+    ),
+) -> None:
     """Show cache statistics (alias)."""
     cache_info(cache_dir=cache_dir)
 
@@ -307,8 +319,10 @@ def clear_cache(
 # Add as subcommand: cache clear
 @cache_app.command(name="clear")
 def cache_clear_cmd(
-    cache_dir: str | None = typer.Option(None, "--cache-dir"),
-    confirm: bool = typer.Option(False, "--yes", "-y"),
+    cache_dir: str | None = typer.Option(
+        None, "--cache-dir", help="Custom cache directory"
+    ),
+    confirm: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
     """Clear all cached files (alias)."""
     clear_cache(cache_dir=cache_dir, confirm=confirm)
@@ -338,9 +352,15 @@ def cleanup_cache(
 # Add as subcommand: cache cleanup
 @cache_app.command(name="cleanup")
 def cache_cleanup_cmd(
-    max_age_days: int = typer.Option(30, "--max-age"),
-    cache_dir: str | None = typer.Option(None, "--cache-dir"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
+    max_age_days: int = typer.Option(
+        30, "--max-age", help="Remove files older than this many days"
+    ),
+    cache_dir: str | None = typer.Option(
+        None, "--cache-dir", help="Custom cache directory"
+    ),
+    verbose: bool = typer.Option(
+        False, "--verbose", "-v", help="Enable verbose logging"
+    ),
 ) -> None:
     """Remove old cached files (alias)."""
     cleanup_cache(max_age_days=max_age_days, cache_dir=cache_dir, verbose=verbose)
