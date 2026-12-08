@@ -54,18 +54,12 @@ dev = [
     "pydocstyle>=6.3.0",
     "types-requests>=2.32.0",
     "types-python-dateutil>=2.9.0",
-    "bandit>=1.8.6",
     "pip-audit>=2.9.0",
-    "pre-commit>=4.3.0",
-    "ruff>=0.14.1",
-    "twine>=6.2.0",
     "vulture>=2.14",
     "pdoc>=15.0.4",
 ]
 docs = [
-    "mkdocs>=1.5.0",
-    "mkdocs-material>=9.5.0",
-    "mkdocstrings[python]>=0.24.0",
+    "pdoc>=15.0.4",
 ]
 all = ["asxshorts[pandas,polars,dev,docs]"]
 
@@ -123,14 +117,11 @@ select = [
 ]
 ignore = [
     "E501",   # line too long, handled by formatter
-    "PLR0913", # too many arguments
-    "PLR0912", # too many branches
-    "PLR2004", # magic value used in comparison
 ]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*" = [
-  "PLR2004", "S101", "ARG", "FBT", "PLC0415",
+  "ARG",
   # Relax formatting/lint noise in tests
   "SIM117",  # nested with → combine
   "PTH101", "PTH118", "PTH123",  # pathlib enforcement
@@ -142,10 +133,9 @@ ignore = [
   "E712",    # avoid == False checks in tests
 ]
 "examples/**/*" = [
-  "E402", "F841", "B007", "B905", "C401", "ERA001", "SIM102", "F401", "T201"
+  "E402", "F841", "B007", "B905", "C401", "ERA001", "SIM102", "F401"
 ]
 "src/asxshorts/cli.py" = ["B008"]
-"src/asxshorts/client.py" = ["F401"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["asxshorts"]

@@ -18,8 +18,10 @@ from .parse import parse_csv_content, validate_records
 # the client uses CompositeResolver by default.
 from .resolve import (
     CompositeResolver,
-    DefaultResolver,
     UrlResolver,
+)
+from .resolve import (
+    DefaultResolver as DefaultResolver,
 )
 
 logger = logging.getLogger(__name__)
