@@ -8,7 +8,7 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 
 - Python 3.11 or higher
 - Git
-- [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
+- [`uv`](https://docs.astral.sh/uv/) for the locked development environment and Make targets
 
 ### Development Setup
 
@@ -24,18 +24,7 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
    Using `uv` (recommended):
 
    ```bash
-   uv sync --extra dev --extra pandas --extra polars
-   ```
-
-   Or using `venv` and `pip`:
-
-   ```bash
-   # Create virtual environment
-   python -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-   # Install in development mode
-   pip install -e ".[dev,pandas,polars]"
+   uv sync --locked --extra dev --extra pandas --extra polars
    ```
 
 3. **Verify Setup**
@@ -52,6 +41,7 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 - Use GitHub Issues for bug reports and feature requests
 - Include Python version, OS, and steps to reproduce
 - Provide minimal code examples when possible
+- Report suspected vulnerabilities through the [security policy](SECURITY.md)
 
 ### Making Changes
 
@@ -96,7 +86,7 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 Run the test suite with:
 
 ```bash
-pytest
+uv run --locked --extra dev --extra pandas --extra polars pytest
 ```
 
 Add tests for any new functionality in the `tests/` directory.

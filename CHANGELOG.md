@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- Handle non-numeric HTTP retry hints and use cross-platform atomic cache writes.
+- Improve CLI help and fix Polars examples for current versions.
+- Add typing, security, and package metadata checks to CI.
+- Clarify the quick start, upstream report provenance, and release process.
+
 ## [0.1.2] - 2026-09-05
 
 - Consolidate DataFrame conversion, record parsing, resolver HTML parsing, and CLI JSON output.
