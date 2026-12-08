@@ -67,7 +67,12 @@ try:
     if result.records:
         print(f"\n📊 Sample records (showing first 3 of {len(result.records)}):")
         for i, record in enumerate(result.records[:3]):
-            print(f"  {i + 1}. {record.asx_code}: {record.percent_short:.2f}% short")
+            pct = (
+                f"{record.percent_short:.2f}%"
+                if isinstance(record.percent_short, (int, float))
+                else str(record.percent_short or "N/A")
+            )
+            print(f"  {i + 1}. {record.asx_code}: {pct} short")
 
 except NotFoundError:
     print(f"❌ No data available for {target_date} (likely weekend/holiday)")

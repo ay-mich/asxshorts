@@ -37,6 +37,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from asxshorts import ShortsClient, create_pandas_adapter, create_polars_adapter
+from asxshorts.adapters import to_pandas, to_polars
 from asxshorts.errors import FetchError, NotFoundError
 
 # Optional imports for enhanced functionality
@@ -273,7 +274,11 @@ def robust_data_fetching():
             return {"valid": False, "reason": "No records"}
 
         # Check for reasonable data ranges
-        short_percentages = [r.percent_short for r in records]
+        short_percentages = [
+            r.percent_short
+            for r in records
+            if isinstance(r.percent_short, (int, float))
+        ]
 
         if not short_percentages:
             return {"valid": False, "reason": "No short percentages"}
@@ -470,7 +475,10 @@ def performance_monitoring():
             # Process chunk
             for record in chunk:
                 processed_count += 1
-                if record.percent_short > 10.0:
+                if (
+                    isinstance(record.percent_short, (int, float))
+                    and record.percent_short > 10.0
+                ):
                     high_short_count += 1
 
         return processed_count, high_short_count
@@ -517,26 +525,36 @@ class DataQualityChecker:
             valid = False
 
         # Check percentage range
-        if record.percent_short < 0 or record.percent_short > 100:
+        if (
+            not isinstance(record.percent_short, (int, float))
+            or record.percent_short < 0
+            or record.percent_short > 100
+        ):
             self.errors.append(f"Invalid short percentage: {record.percent_short}%")
             valid = False
 
         # Check share counts
-        if record.issued_shares <= 0:
+        if not isinstance(record.issued_shares, int) or record.issued_shares <= 0:
             self.errors.append(f"Invalid issued shares: {record.issued_shares}")
             valid = False
 
-        if record.short_sold < 0:
+        if not isinstance(record.short_sold, int) or record.short_sold < 0:
             self.errors.append(f"Invalid short positions: {record.short_sold}")
             valid = False
 
         # Consistency check
-        calculated_percent = (record.short_sold / record.issued_shares) * 100
-        if abs(calculated_percent - record.percent_short) > 0.1:
-            self.warnings.append(
-                f"{record.asx_code}: Percentage mismatch - "
-                f"reported: {record.percent_short}%, calculated: {calculated_percent:.2f}%"
-            )
+        if (
+            isinstance(record.short_sold, int)
+            and isinstance(record.issued_shares, int)
+            and record.issued_shares > 0
+            and isinstance(record.percent_short, (int, float))
+        ):
+            calculated_percent = (record.short_sold / record.issued_shares) * 100
+            if abs(calculated_percent - record.percent_short) > 0.1:
+                self.warnings.append(
+                    f"{record.asx_code}: Percentage mismatch - "
+                    f"reported: {record.percent_short}%, calculated: {calculated_percent:.2f}%"
+                )
 
         if valid:
             self.checks_passed += 1
@@ -563,7 +581,11 @@ class DataQualityChecker:
                 valid_records.append(record)
 
         # Dataset-level checks
-        short_percentages = [r.percent_short for r in valid_records]
+        short_percentages = [
+            r.percent_short
+            for r in valid_records
+            if isinstance(r.percent_short, (int, float))
+        ]
 
         if short_percentages:
             avg_short = sum(short_percentages) / len(short_percentages)
@@ -721,7 +743,7 @@ class ShortSellingAnalyzer:
             raise RuntimeError("No data processing library available")
 
     def analyze_short_squeeze_candidates(
-        self, records, min_short_percent: float = 0.15
+        self, records, min_short_percent: float = 15.0
     ):
         """Identify potential short squeeze candidates."""
         if not records:
@@ -748,7 +770,9 @@ class ShortSellingAnalyzer:
                 # Calculate short percentage
                 calculated_short = (
                     (record.short_sold / record.issued_shares) * 100
-                    if record.issued_shares > 0
+                    if isinstance(record.short_sold, int)
+                    and isinstance(record.issued_shares, int)
+                    and record.issued_shares > 0
                     else 0
                 )
 
@@ -772,32 +796,27 @@ class ShortSellingAnalyzer:
         if not records:
             return {}
 
-        # Get data using proper adapter method
-        target_date = date.today() - timedelta(days=1)  # Use recent date
-        df = self.adapter.fetch_day_df(target_date)
-        if df is None:
-            print("❌ No data available for sentiment analysis")
-            return {}
-
         if self.use_polars:
-            # Polars implementation - filter out non-numeric values first
-            numeric_df = df.filter(pl.col("percent_short").is_not_null()).filter(
-                pl.col("percent_short").is_numeric()
-            )
+            df = to_polars(records)
+            numeric_df = df.filter(pl.col("percent_short").is_not_null())
+            if numeric_df.is_empty():
+                return {}
             sentiment = numeric_df.select(
                 [
                     pl.col("percent_short").mean().alias("avg_short"),
                     pl.col("percent_short").median().alias("median_short"),
                     pl.col("percent_short").std().alias("volatility"),
-                    (pl.col("percent_short") > 0.10).sum().alias("high_short_count"),
-                    (pl.col("percent_short") > 0.20).sum().alias("extreme_short_count"),
-                    pl.count().alias("total_stocks"),
+                    (pl.col("percent_short") > 10.0).sum().alias("high_short_count"),
+                    (pl.col("percent_short") > 20.0).sum().alias("extreme_short_count"),
+                    pl.len().alias("total_stocks"),
                 ]
             ).to_dicts()[0]
         else:
-            # Pandas implementation - filter out non-numeric values first
+            df = to_pandas(records)
             numeric_mask = pd.to_numeric(df["percent_short"], errors="coerce").notna()
             df_numeric = df[numeric_mask].copy()
+            if df_numeric.empty:
+                return {}
             df_numeric["percent_short"] = pd.to_numeric(
                 df_numeric["percent_short"], errors="coerce"
             )
@@ -806,25 +825,24 @@ class ShortSellingAnalyzer:
                 "avg_short": df_numeric["percent_short"].mean(),
                 "median_short": df_numeric["percent_short"].median(),
                 "volatility": df_numeric["percent_short"].std(),
-                "high_short_count": (df_numeric["percent_short"] > 0.10).sum(),
-                "extreme_short_count": (df_numeric["percent_short"] > 0.20).sum(),
+                "high_short_count": (df_numeric["percent_short"] > 10.0).sum(),
+                "extreme_short_count": (df_numeric["percent_short"] > 20.0).sum(),
                 "total_stocks": len(df_numeric),
             }
 
         # Calculate sentiment indicators
-        sentiment["high_short_ratio"] = (
-            sentiment["high_short_count"] / sentiment["total_stocks"]
-        )
+        total_stocks = sentiment["total_stocks"] or 1
+        sentiment["high_short_ratio"] = sentiment["high_short_count"] / total_stocks
         sentiment["extreme_short_ratio"] = (
-            sentiment["extreme_short_count"] / sentiment["total_stocks"]
+            sentiment["extreme_short_count"] / total_stocks
         )
 
-        # Sentiment classification (using decimal thresholds)
-        if sentiment["avg_short"] > 0.08:
+        # Sentiment classification (percentage points)
+        if sentiment["avg_short"] > 8.0:
             sentiment["market_sentiment"] = "Bearish"
-        elif sentiment["avg_short"] > 0.05:
+        elif sentiment["avg_short"] > 5.0:
             sentiment["market_sentiment"] = "Neutral-Bearish"
-        elif sentiment["avg_short"] > 0.03:
+        elif sentiment["avg_short"] > 3.0:
             sentiment["market_sentiment"] = "Neutral"
         else:
             sentiment["market_sentiment"] = "Bullish"
@@ -834,13 +852,6 @@ class ShortSellingAnalyzer:
     def sector_analysis(self, records):
         """Analyze short interest by sector (simplified by ASX code patterns)."""
         if not records:
-            return {}
-
-        # Get data using proper adapter method
-        target_date = date.today() - timedelta(days=1)  # Use recent date
-        df = self.adapter.fetch_day_df(target_date)
-        if df is None:
-            print("❌ No data available for sector analysis")
             return {}
 
         # Simple sector classification by first letter of ASX code
@@ -874,7 +885,7 @@ class ShortSellingAnalyzer:
         }
 
         if self.use_polars:
-            # Polars implementation
+            df = to_polars(records)
             sector_analysis = (
                 df.with_columns(
                     [pl.col("asx_code").str.slice(0, 1).alias("sector_code")]
@@ -892,7 +903,7 @@ class ShortSellingAnalyzer:
                 .group_by("sector")
                 .agg(
                     [
-                        pl.count().alias("stock_count"),
+                        pl.len().alias("stock_count"),
                         pl.col("percent_short").mean().alias("avg_short"),
                         pl.col("percent_short").median().alias("median_short"),
                         pl.col("percent_short").max().alias("max_short"),
@@ -906,7 +917,7 @@ class ShortSellingAnalyzer:
 
             return sector_analysis.to_dicts()
         else:
-            # Pandas implementation
+            df = to_pandas(records)
             df["sector_code"] = df["asx_code"].str[0]
             df["sector"] = df["sector_code"].map(sector_mapping).fillna("Other")
 
@@ -1020,19 +1031,31 @@ def custom_analytics_examples():
         print("\n" + "⚠️ Risk Metrics:")
 
         # Calculate custom risk indicators
-        high_risk_stocks = [r for r in result.records if r.percent_short > 25.0]
+        high_risk_stocks = [
+            r
+            for r in result.records
+            if isinstance(r.percent_short, (int, float)) and r.percent_short > 25.0
+        ]
         medium_risk_stocks = [
-            r for r in result.records if 15.0 < r.percent_short <= 25.0
+            r
+            for r in result.records
+            if isinstance(r.percent_short, (int, float))
+            and 15.0 < r.percent_short <= 25.0
         ]
 
-        total_short_value = sum(r.short_sold for r in result.records)
-        total_market_value = sum(r.issued_shares for r in result.records)
+        total_short_value = sum(
+            r.short_sold for r in result.records if isinstance(r.short_sold, int)
+        )
+        total_market_value = sum(
+            r.issued_shares for r in result.records if isinstance(r.issued_shares, int)
+        )
 
         print(f"   High risk stocks (>25%): {len(high_risk_stocks)}")
         print(f"   Medium risk stocks (15-25%): {len(medium_risk_stocks)}")
-        print(
-            f"   Market short ratio: {(total_short_value / total_market_value) * 100:.2f}%"
-        )
+        if total_market_value > 0:
+            print(
+                f"   Market short ratio: {(total_short_value / total_market_value) * 100:.2f}%"
+            )
 
         # Risk concentration
         if high_risk_stocks:

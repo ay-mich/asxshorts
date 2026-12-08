@@ -149,13 +149,13 @@ def high_performance_filtering(df: pl.DataFrame) -> None:
 
     print(f"📊 Working with {len(numeric_df)} records with valid percent_short data")
 
-    # Basic filtering with expressions (0.10 = 10%)
-    high_short = numeric_df.filter(pl.col("percent_short") > 0.10)
+    # Basic filtering with expressions (percentage points)
+    high_short = numeric_df.filter(pl.col("percent_short") > 10.0)
     print(f"📈 Stocks with >10% short interest: {len(high_short)}")
 
-    # Complex filtering with multiple conditions (0.20 = 20%)
+    # Complex filtering with multiple conditions
     extreme_short = numeric_df.filter(
-        (pl.col("percent_short") > 0.20) & (pl.col("issued_shares") > 1_000_000)
+        (pl.col("percent_short") > 20.0) & (pl.col("issued_shares") > 1_000_000)
     )
     print(f"🚨 High-volume stocks with >20% short: {len(extreme_short)}")
 
@@ -167,28 +167,30 @@ def high_performance_filtering(df: pl.DataFrame) -> None:
     top_10_short = numeric_df.top_k(10, by="percent_short")
     print("\n🔥 Top 10 Most Shorted Stocks:")
     for row in top_10_short.iter_rows(named=True):
-        print(f"   {row['asx_code']}: {row['percent_short'] * 100:.2f}%")
+        print(f"   {row['asx_code']}: {row['percent_short']:.2f}%")
 
     # Quantile-based filtering
     q75 = numeric_df.select(pl.col("percent_short").quantile(0.75)).item()
     top_quartile = numeric_df.filter(pl.col("percent_short") > q75)
-    print(f"\n📊 Top quartile (>{q75 * 100:.2f}%): {len(top_quartile)} stocks")
+    print(f"\n📊 Top quartile (>{q75:.2f}%): {len(top_quartile)} stocks")
 
-    # Conditional expressions (using decimal thresholds)
+    # Conditional expressions (percentage points)
     df_with_category = numeric_df.with_columns(
         [
-            pl.when(pl.col("percent_short") > 0.20)
+            pl.when(pl.col("percent_short") > 20.0)
             .then(pl.lit("Extreme"))
-            .when(pl.col("percent_short") > 0.10)
+            .when(pl.col("percent_short") > 10.0)
             .then(pl.lit("High"))
-            .when(pl.col("percent_short") > 0.05)
+            .when(pl.col("percent_short") > 5.0)
             .then(pl.lit("Medium"))
             .otherwise(pl.lit("Low"))
             .alias("short_category")
         ]
     )
 
-    category_counts = df_with_category.group_by("short_category").count()
+    category_counts = df_with_category.group_by("short_category").agg(
+        pl.len().alias("count")
+    )
     print("\n🏷️ Short Interest Categories:")
     for row in category_counts.iter_rows(named=True):
         print(f"   {row['short_category']}: {row['count']} stocks")
@@ -456,7 +458,7 @@ def performance_comparison() -> None:
         print("\n🔍 Test 2: Filtering (>10% short)")
 
         start_time = time.time()
-        # Filter non-numeric values and apply threshold (0.10 = 10%)
+        # Filter non-numeric values and apply threshold (percentage points)
         polars_filtered = (
             polars_df.filter(pl.col("percent_short").is_not_null())
             .with_columns(
@@ -469,18 +471,18 @@ def performance_comparison() -> None:
             .filter(
                 pl.col("percent_short").is_not_null()
             )  # Filter out failed conversions
-            .filter(pl.col("percent_short") > 0.10)  # Apply threshold
+            .filter(pl.col("percent_short") > 10.0)  # Apply threshold
         )
         polars_filter_time = time.time() - start_time
 
         start_time = time.time()
-        # Filter non-numeric values and apply threshold (0.10 = 10%)
+        # Filter non-numeric values and apply threshold (percentage points)
         numeric_mask = (pandas_df["percent_short"] != "-") & pandas_df[
             "percent_short"
         ].notna()
         pandas_filtered = pandas_df[
             numeric_mask
-            & (pd.to_numeric(pandas_df["percent_short"], errors="coerce") > 0.10)
+            & (pd.to_numeric(pandas_df["percent_short"], errors="coerce") > 10.0)
         ]
         pandas_filter_time = time.time() - start_time
 

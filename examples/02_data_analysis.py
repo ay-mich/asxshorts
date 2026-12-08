@@ -92,22 +92,20 @@ def analyze_single_day(client: ShortsClient, target_date: date) -> dict[str, Any
             else 0,
         }
 
-        # Find highly shorted stocks (>10% = 0.10 in decimal format)
+        # Find highly shorted stocks (>10% in percentage-point format)
         highly_shorted = [
             rec
             for rec in result.records
-            if isinstance(rec.percent_short, (int, float)) and rec.percent_short > 0.10
+            if isinstance(rec.percent_short, (int, float)) and rec.percent_short > 10.0
         ]
 
         print(f"📊 Statistics for {target_date}:")
         print(f"   Total stocks: {stats['total_stocks']}")
         print(f"   Valid stocks: {stats['valid_stocks']}")
-        print(f"   Mean short %: {stats['mean_short'] * 100:.2f}%")
-        print(f"   Median short %: {stats['median_short'] * 100:.2f}%")
-        print(
-            f"   Range: {stats['min_short'] * 100:.2f}% - {stats['max_short'] * 100:.2f}%"
-        )
-        print(f"   Standard deviation: {stats['std_dev'] * 100:.2f}%")
+        print(f"   Mean short %: {stats['mean_short']:.2f}%")
+        print(f"   Median short %: {stats['median_short']:.2f}%")
+        print(f"   Range: {stats['min_short']:.2f}% - {stats['max_short']:.2f}%")
+        print(f"   Standard deviation: {stats['std_dev']:.2f}%")
         print(f"   Highly shorted (>10%): {len(highly_shorted)} stocks")
 
         # Show top 5 most shorted (filter out non-numeric values)
@@ -119,7 +117,7 @@ def analyze_single_day(client: ShortsClient, target_date: date) -> dict[str, Any
         )[:5]
         print("\n🔥 Top 5 most shorted stocks:")
         for i, record in enumerate(top_shorted, 1):
-            print(f"   {i}. {record.asx_code}: {record.percent_short * 100:.2f}%")
+            print(f"   {i}. {record.asx_code}: {record.percent_short:.2f}%")
 
         return stats
 
@@ -169,8 +167,8 @@ def analyze_date_range(
                         "max_short": max(short_percentages),
                         "min_short": min(short_percentages),
                         "highly_shorted_count": len(
-                            [p for p in short_percentages if p > 0.10]
-                        ),  # Fixed: 0.10 for 10%
+                            [p for p in short_percentages if p > 10.0]
+                        ),
                     }
                 else:
                     # Handle case where no valid numeric data exists
@@ -298,7 +296,16 @@ def create_visualizations(daily_stats: list[dict[str, Any]]) -> None:
         try:
             result = client.fetch_day(latest_date)
             if result.records:
-                short_percentages = [rec.percent_short for rec in result.records]
+                short_percentages = [
+                    rec.percent_short
+                    for rec in result.records
+                    if isinstance(rec.percent_short, (int, float))
+                ]
+                if not short_percentages:
+                    print(
+                        f"❌ No valid numeric data for distribution plot on {latest_date}"
+                    )
+                    return
 
                 plt.figure(figsize=(12, 6))
 
@@ -349,13 +356,12 @@ def find_short_squeeze_candidates(
             print(f"❌ No data available for {target_date}")
             return
 
-        # Filter for high short interest (convert threshold to decimal format)
-        threshold_decimal = threshold / 100.0  # Convert 15.0% to 0.15
+        # Filter for high short interest (percentage-point format)
         candidates = [
             rec
             for rec in result.records
             if isinstance(rec.percent_short, (int, float))
-            and rec.percent_short > threshold_decimal
+            and rec.percent_short > threshold
         ]
 
         # Sort by short percentage (highest first)
@@ -368,15 +374,16 @@ def find_short_squeeze_candidates(
             for i, candidate in enumerate(candidates[:10], 1):  # Show top 10
                 # Calculate additional metrics if available
                 short_ratio = ""
-                if hasattr(candidate, "short_sold") and hasattr(
-                    candidate, "issued_shares"
+                if (
+                    isinstance(candidate.short_sold, int)
+                    and isinstance(candidate.issued_shares, int)
+                    and candidate.issued_shares > 0
                 ):
-                    if candidate.short_sold and candidate.issued_shares:
-                        ratio = candidate.short_sold / candidate.issued_shares * 100
-                        short_ratio = f" (ratio: {ratio:.2f}%)"
+                    ratio = candidate.short_sold / candidate.issued_shares * 100
+                    short_ratio = f" (ratio: {ratio:.2f}%)"
 
                 print(
-                    f"   {i:2d}. {candidate.asx_code:6s}: {candidate.percent_short * 100:6.2f}%{short_ratio}"
+                    f"   {i:2d}. {candidate.asx_code:6s}: {candidate.percent_short:6.2f}%{short_ratio}"
                 )
 
             # Additional analysis
@@ -384,8 +391,8 @@ def find_short_squeeze_candidates(
             max_short = max([c.percent_short for c in candidates])
 
             print("\n📊 Candidate Statistics:")
-            print(f"   Average short %: {avg_short * 100:.2f}%")
-            print(f"   Maximum short %: {max_short * 100:.2f}%")
+            print(f"   Average short %: {avg_short:.2f}%")
+            print(f"   Maximum short %: {max_short:.2f}%")
             print(f"   Stocks above {threshold}%: {len(candidates)}")
 
             # Risk warning
