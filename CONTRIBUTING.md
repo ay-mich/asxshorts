@@ -6,8 +6,9 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 
 ### Prerequisites
 
-- Python 3.8 or higher
+- Python 3.11 or higher
 - Git
+- [`uv`](https://docs.astral.sh/uv/) (recommended) or `pip`
 
 ### Development Setup
 
@@ -20,19 +21,28 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 
 2. **Create Development Environment**
 
+   Using `uv` (recommended):
+
+   ```bash
+   uv sync --extra dev --extra pandas --extra polars
+   ```
+
+   Or using `venv` and `pip`:
+
    ```bash
    # Create virtual environment
    python -m venv venv
    source venv/bin/activate  # On Windows: venv\Scripts\activate
 
    # Install in development mode
-   pip install -e ".[dev]"
+   pip install -e ".[dev,pandas,polars]"
    ```
 
 3. **Verify Setup**
    ```bash
-   # Run tests
-   pytest
+   make lint
+   make type-check
+   make test
    ```
 
 ## How to Contribute
@@ -60,10 +70,16 @@ Thank you for your interest in contributing to asxshorts! This guide will help y
 3. **Test your changes**
 
    ```bash
-   pytest
+   make lint
+   make type-check
+   make test
+   make pre-commit
    ```
 
-4. **Submit a Pull Request**
+4. **Commit your changes**
+   - Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `ci:`)
+
+5. **Submit a Pull Request**
    - Describe what your changes do
    - Reference any related issues
    - Ensure tests pass

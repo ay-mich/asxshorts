@@ -8,7 +8,7 @@
 - Add regression coverage for cache write failures and real pandas/Polars conversions.
 - Fix date-range iteration in examples and refresh development dependencies and CI tooling.
 
-## [0.1.1] - 2024-01-XX
+## [0.1.1] - 2025-10-23
 
 - Add `http_adapter_retries` configuration flag to control urllib3 HTTPAdapter retry strategy
 - Refactor data cleaning logic in adapters module
@@ -16,7 +16,7 @@
 - Improve test coverage for retry settings and adapters
 - Enhanced test cases for client edge cases
 
-## [0.1.0] - 2024-01-XX
+## [0.1.0] - 2025-10-22
 
 - Initial release of asxshorts, a lightweight Python client for downloading official ASX short position data with local caching capabilities
 - Download daily ASX short position CSV files

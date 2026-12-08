@@ -13,14 +13,12 @@ This project uses automatic documentation generation with `pdoc` and GitHub Page
 To generate and preview documentation locally:
 
 ```bash
-# Install pdoc
-pip install pdoc
+# Live-reloading local preview server
+uv run pdoc asxshorts
 
-# Generate documentation
-pdoc asxshorts -o docs
-
-# Preview locally
-cd docs && python -m http.server 8000
+# Or build static HTML into the gitignored site/ directory
+uv run pdoc asxshorts -o site
+cd site && python -m http.server 8000
 ```
 
 Then open http://localhost:8000 in your browser.

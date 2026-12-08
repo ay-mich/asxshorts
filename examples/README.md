@@ -32,7 +32,7 @@ You should install the package dependencies first. You can install the `asxshort
 
 ```bash
 # From the repository root, install the package in editable mode:
-pip install -e .[pandas,polars]
+pip install -e ".[pandas,polars]"
 
 # Install additional requirements for visualization and notebooks:
 pip install -r examples/requirements.txt
@@ -56,4 +56,4 @@ done
 
 ## 📄 License
 
-These examples are provided under the MIT License. See the main `LICENSE` file for details.
+These examples are provided under the MIT License. See the main [LICENSE](../LICENSE) file for details.

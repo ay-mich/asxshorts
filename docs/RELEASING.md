@@ -95,7 +95,7 @@ Verify on TestPyPI:
 ```bash
 uv pip install -i https://test.pypi.org/simple asxshorts==0.1.1rc1
 python -c "import asxshorts; print(asxshorts.__version__)"
-asxshorts --version
+asxshorts version
 ```
 
 Note: pre-release normalization may omit the dash in the install spec (e.g., `0.1.1rc1`).
@@ -147,7 +147,7 @@ Post-release verification (after CI completes):
 ```bash
 pip install -U asxshorts==0.1.1
 python -c "import asxshorts; print(asxshorts.__version__)"
-asxshorts --version
+asxshorts version
 ```
 
 ## Local/manual publishing (rare)
