@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-09
+
 - Handle non-numeric HTTP retry hints and use cross-platform atomic cache writes.
 - Improve CLI help and fix Polars examples for current versions.
 - Add typing, security, and package metadata checks to CI.

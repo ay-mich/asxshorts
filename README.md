@@ -11,13 +11,13 @@ Turn ASIC’s daily short position reports into data you can query. ASX Shorts i
 - **Start analysing immediately.** Work with typed Python records, optional pandas or Polars DataFrames, or JSON for a downstream job.
 - **Reuse downloaded reports.** A local CSV cache saves repeat downloads when you rerun a notebook or extend a dataset.
 
-![ASX Shorts fetches 659 records from ASIC and prints a typed record as JSON](docs/demo/daily-report.png)
+![ASX Shorts fetches 659 records from ASIC and prints a typed record as JSON](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/daily-report.png)
 
-[API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](examples/) · [Changelog](CHANGELOG.md)
+[API reference](https://ay-mich.github.io/asxshorts/asxshorts.html) · [Examples](https://github.com/ay-mich/asxshorts/tree/v0.1.3/examples/) · [Changelog](https://github.com/ay-mich/asxshorts/blob/v0.1.3/CHANGELOG.md)
 
 **CLI walkthrough**
 
-![Fetch a daily report; Inspect a security; Export a trading week; Check the local cache](docs/demo/terminal-demo.gif)
+![Fetch a daily report; Inspect a security; Export a trading week; Check the local cache](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/terminal-demo.gif)
 
 ## Install
 
@@ -61,7 +61,7 @@ asxshorts cache stats
 asxshorts cache cleanup --max-age 30
 ```
 
-![ASX Shorts exports 3,251 records across five dates to JSON](docs/demo/range-export.png)
+![ASX Shorts exports 3,251 records across five dates to JSON](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/range-export.png)
 
 Run `asxshorts --help` for more commands and options.
 

@@ -1,6 +1,6 @@
 [project]
 name = "asxshorts"
-version = "0.1.2"
+version = "0.1.3"
 description = "Python library and CLI for ASIC's daily short position reports on ASX-listed securities"
 readme = "README.md"
 license = { text = "MIT" }
@@ -217,7 +217,7 @@ skips = ["B101"]  # Skip assert_used test
 # Commitizen configuration
 [tool.commitizen]
 name = "cz_conventional_commits"
-version = "0.1.2"
+version = "0.1.3"
 tag_format = "v$version"
 version_files = [
     "pyproject.toml:version",
