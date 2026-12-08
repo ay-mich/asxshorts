@@ -6,6 +6,7 @@
 - Improve CLI help and fix Polars examples for current versions.
 - Add typing, security, and package metadata checks to CI.
 - Clarify the quick start, upstream report provenance, and release process.
+- Update the development dependency lock to use a patched `filelock` and remove the unused Safety scanner.
 
 ## [0.1.2] - 2026-09-05
 

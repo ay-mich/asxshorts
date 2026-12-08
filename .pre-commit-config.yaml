@@ -39,11 +39,6 @@ repos:
         args: [-r, src/]
         exclude: tests/
 
-  # Dependency scanning
-  # (Optional) Safety scanning is better run in CI or via Makefile due to
-  # network/API constraints and frequent false positives. Removed here to
-  # avoid pre-commit manifest errors.
-
   # Documentation
   - repo: https://github.com/pycqa/pydocstyle
     rev: 6.3.0
