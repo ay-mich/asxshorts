@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Reject invalid reports before caching them, decode UTF-16 and Windows-1252 CSVs, and handle Australian dollar prefixes.
+
 - Fix ASIC `Product` and `Product Code` header mapping, strip UTF-8 BOM during CSV decoding, and populate `ShortRecord.raw` with original row values.
 
 ## [0.1.3] - 2026-12-09
