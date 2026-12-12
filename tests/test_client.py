@@ -273,3 +273,50 @@ class TestShortsClient:
             # Old file should be removed, new file should remain
             assert not os.path.exists(old_file)
             assert os.path.exists(new_file)
+
+    def test_parse_records_asic_bom_round_trip(self):
+        """Test _parse_records populates ShortRecord.raw and company_name from BOM CSV."""
+        content = (
+            b"\xef\xbb\xbfProduct,Product Code,Reported Short Positions,"
+            b"Total Product in Issue,"
+            b"% of Total Product in Issue Reported as Short Positions\n"
+            b'COMMONWEALTH BANK.,CBA,"1,000","1,000,000",0.10\n'
+        )
+        test_date = date(2024, 1, 15)
+
+        records = ShortsClient._parse_records(content, test_date)
+
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.report_date == test_date
+        assert rec.asx_code == "CBA"
+        assert rec.company_name == "COMMONWEALTH BANK."
+        assert rec.short_sold == 1000
+        assert rec.issued_shares == 1000000
+        assert rec.percent_short == 0.10
+        assert rec.raw == {
+            "Product": "COMMONWEALTH BANK.",
+            "Product Code": "CBA",
+            "Reported Short Positions": "1,000",
+            "Total Product in Issue": "1,000,000",
+            "% of Total Product in Issue Reported as Short Positions": "0.10",
+        }
+
+    def test_parse_records_legacy_product_only_round_trip(self):
+        """Test _parse_records handles legacy Product-only CSVs with raw populated."""
+        content = b"Product,Short Qty,Issued Qty\nANZ,2000,200000\n"
+        test_date = date(2024, 1, 15)
+
+        records = ShortsClient._parse_records(content, test_date)
+
+        assert len(records) == 1
+        rec = records[0]
+        assert rec.asx_code == "ANZ"
+        assert rec.company_name is None
+        assert rec.short_sold == 2000
+        assert rec.issued_shares == 200000
+        assert rec.raw == {
+            "Product": "ANZ",
+            "Short Qty": "2000",
+            "Issued Qty": "200000",
+        }

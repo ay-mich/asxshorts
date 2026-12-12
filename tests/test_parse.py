@@ -266,6 +266,92 @@ class TestParseCsvContent:
         assert records[0]["asx_code"] == "STOCK0"
         assert records[999]["asx_code"] == "STOCK999"
 
+    def test_parse_asic_product_and_product_code_headers(self):
+        """Test ASIC CSVs with both Product and Product Code columns."""
+        content = (
+            b"Product,Product Code,Reported Short Positions,"
+            b"Total Product in Issue,"
+            b"% of Total Product in Issue Reported as Short Positions\n"
+            b'COMMONWEALTH BANK.,CBA,"1,250","1,670,000,000",0.07\n'
+            b"BHP GROUP LIMITED,BHP,500000,5000000000,0.01\n"
+        )
+        test_date = date(2024, 1, 15)
+
+        records = parse_csv_content(content, test_date)
+
+        assert len(records) == 2
+        assert records[0]["asx_code"] == "CBA"
+        assert records[0]["company_name"] == "COMMONWEALTH BANK."
+        assert records[0]["short_sold"] == 1250
+        assert records[0]["issued_shares"] == 1670000000
+        assert records[0]["percent_short"] == 0.07
+        assert records[0]["raw"] == {
+            "Product": "COMMONWEALTH BANK.",
+            "Product Code": "CBA",
+            "Reported Short Positions": "1,250",
+            "Total Product in Issue": "1,670,000,000",
+            "% of Total Product in Issue Reported as Short Positions": "0.07",
+        }
+        assert records[1]["asx_code"] == "BHP"
+        assert records[1]["company_name"] == "BHP GROUP LIMITED"
+
+    def test_parse_reversed_product_code_and_product_headers(self):
+        """Test Product Code before Product still maps both fields cleanly."""
+        content = (
+            b"Product Code,Product,Reported Short Positions\n"
+            b"cba,COMMONWEALTH BANK.,1250\n"
+        )
+        test_date = date(2024, 1, 15)
+
+        records = parse_csv_content(content, test_date)
+
+        assert len(records) == 1
+        assert records[0]["asx_code"] == "CBA"
+        assert records[0]["company_name"] == "COMMONWEALTH BANK."
+        assert records[0]["raw"] == {
+            "Product Code": "cba",
+            "Product": "COMMONWEALTH BANK.",
+            "Reported Short Positions": "1250",
+        }
+
+    def test_parse_legacy_product_only_keeps_company_name_none(self):
+        """Test legacy Product-only CSVs continue mapping Product to asx_code."""
+        content = b"Product,Short Qty,Issued Qty\ncba,1000,100000\n"
+        test_date = date(2024, 1, 15)
+
+        records = parse_csv_content(content, test_date)
+
+        assert len(records) == 1
+        assert records[0]["asx_code"] == "CBA"
+        assert records[0]["company_name"] is None
+        assert records[0]["raw"] == {
+            "Product": "cba",
+            "Short Qty": "1000",
+            "Issued Qty": "100000",
+        }
+
+    def test_parse_utf8_bom_and_raw_preservation(self):
+        """Test UTF-8 BOM is stripped and original row values are preserved in raw."""
+        content = (
+            "\ufeffProduct,Product Code,Reported Short Positions,"
+            "Total Product in Issue,% Short\n"
+            "ANZ GROUP HOLDINGS,ANZ,2 000,3 000 000,0.06%\n"
+        ).encode()
+        assert content.startswith(b"\xef\xbb\xbf")
+
+        records = parse_csv_content(content, date(2024, 1, 15))
+
+        assert len(records) == 1
+        assert records[0]["asx_code"] == "ANZ"
+        assert records[0]["company_name"] == "ANZ GROUP HOLDINGS"
+        assert records[0]["short_sold"] == 2000
+        assert records[0]["issued_shares"] == 3000000
+        assert records[0]["percent_short"] == 0.06
+        assert "Product" in records[0]["raw"]
+        assert "\ufeffProduct" not in records[0]["raw"]
+        assert records[0]["raw"]["Reported Short Positions"] == "2 000"
+        assert records[0]["raw"]["% Short"] == "0.06%"
+
 
 class TestValidateRecords:
     """Test record validation functionality."""
@@ -417,3 +503,19 @@ class TestValidateRecords:
         assert len(validated) == 1000
         assert validated[0]["asx_code"] == "STOCK0"
         assert validated[999]["asx_code"] == "STOCK999"
+
+    def test_validate_preserves_and_normalizes_raw(self):
+        """Test validate_records keeps raw mappings and defaults missing raw to {}."""
+        raw_row = {"Product": "COMMONWEALTH BANK.", "Product Code": "CBA"}
+        records = [
+            {"asx_code": "CBA", "company_name": "COMMONWEALTH BANK.", "raw": raw_row},
+            {"asx_code": "ANZ", "raw": None},
+            {"asx_code": "WBC"},
+        ]
+
+        validated = validate_records(records, date(2024, 1, 15))
+
+        assert len(validated) == 3
+        assert validated[0]["raw"] == raw_row
+        assert validated[1]["raw"] == {}
+        assert validated[2]["raw"] == {}
