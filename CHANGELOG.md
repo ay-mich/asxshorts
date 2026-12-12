@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fix ASIC `Product` and `Product Code` header mapping, strip UTF-8 BOM during CSV decoding, and populate `ShortRecord.raw` with original row values.
+
 ## [0.1.3] - 2026-12-09
 
 - Handle non-numeric HTTP retry hints and use cross-platform atomic cache writes.

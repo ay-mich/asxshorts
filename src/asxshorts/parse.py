@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 # Column mapping from various CSV formats to normalized names
 COLUMN_MAP = {
     # Standard mappings
-    "product": "asx_code",  # Product often contains the ASX code
+    "product": "company_name",  # Security/company name when an explicit code column exists
     "product_code": "asx_code",
     "reported_short_positions": "short_sold",
     "total_product_in_issue": "issued_shares",
@@ -177,17 +177,54 @@ def coerce_to_float(value: Any) -> float | str | None:
     return str(value)
 
 
+def _resolve_header_mapping(
+    original_headers: list[str], normalized_headers: list[str]
+) -> dict[str, str]:
+    """Map original CSV headers to normalized field names.
+
+    When both ``Product`` and an explicit ticker column (such as
+    ``Product Code``) are present, ``Product`` maps to ``company_name``
+    while the explicit code column maps to ``asx_code``. Legacy
+    ``Product``-only CSVs continue mapping ``Product`` to ``asx_code``.
+    """
+    mapped_targets = [COLUMN_MAP.get(norm, norm) for norm in normalized_headers]
+    has_explicit_asx_code = any(
+        norm != "product" and target == "asx_code"
+        for norm, target in zip(normalized_headers, mapped_targets, strict=True)
+    )
+    has_explicit_company_name = any(
+        norm != "product" and target == "company_name"
+        for norm, target in zip(normalized_headers, mapped_targets, strict=True)
+    )
+
+    header_mapping: dict[str, str] = {}
+    for orig, norm, target in zip(
+        original_headers, normalized_headers, mapped_targets, strict=True
+    ):
+        if norm == "product":
+            if has_explicit_asx_code:
+                header_mapping[orig] = (
+                    "product" if has_explicit_company_name else "company_name"
+                )
+            else:
+                header_mapping[orig] = "asx_code"
+        else:
+            header_mapping[orig] = target
+
+    return header_mapping
+
+
 def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]:
     """Parse CSV content and return normalized records."""
     try:
-        # Decode content
+        # Decode content (strip UTF-8 BOM if present)
         try:
-            text_content = content.decode("utf-8")
+            text_content = content.decode("utf-8-sig")
         except UnicodeDecodeError:
             try:
                 text_content = content.decode("latin1")
             except UnicodeDecodeError:
-                text_content = content.decode("utf-8", errors="replace")
+                text_content = content.decode("utf-8-sig", errors="replace")
 
         if not text_content.strip():
             logger.warning(f"Empty CSV content for {report_date}")
@@ -203,16 +240,14 @@ def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]
         if not csv_reader.fieldnames:
             raise ParseError(f"No headers found in CSV for {report_date}")
 
-        original_headers = csv_reader.fieldnames
+        original_headers = list(csv_reader.fieldnames)
         normalized_headers = [normalize_column_name(h) for h in original_headers]
 
         logger.debug(f"Original headers: {original_headers}")
         logger.debug(f"Normalized headers: {normalized_headers}")
 
         # Create header mapping
-        header_mapping = {}
-        for orig, norm in zip(original_headers, normalized_headers, strict=True):
-            header_mapping[orig] = COLUMN_MAP.get(norm, norm)
+        header_mapping = _resolve_header_mapping(original_headers, normalized_headers)
 
         logger.debug(f"Header mapping: {header_mapping}")
 
@@ -220,13 +255,20 @@ def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]
         records = []
         for row_num, row in enumerate(csv_reader, 1):
             try:
-                record = {}
+                record: dict[str, Any] = {}
 
                 # Map columns
                 for orig_col, value in row.items():
                     if orig_col in header_mapping:
                         mapped_col = header_mapping[orig_col]
                         record[mapped_col] = value
+
+                # Preserve original CSV row values (skip overflow None key)
+                record["raw"] = {
+                    orig_col: value
+                    for orig_col, value in row.items()
+                    if orig_col is not None
+                }
 
                 # Ensure all expected columns exist
                 for col in EXPECTED_COLUMNS:
@@ -274,6 +316,10 @@ def validate_records(
         # Skip records without essential data
         if not record.get("asx_code"):
             continue
+
+        # Preserve raw row mapping for downstream ShortRecord construction
+        raw = record.get("raw")
+        record["raw"] = dict(raw) if isinstance(raw, dict) else {}
 
         # Validate numeric ranges
         if isinstance(record.get("percent_short"), (int, float)):
