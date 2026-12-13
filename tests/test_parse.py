@@ -519,3 +519,21 @@ class TestValidateRecords:
         assert validated[0]["raw"] == raw_row
         assert validated[1]["raw"] == {}
         assert validated[2]["raw"] == {}
+
+
+def test_report_encodings():
+    """Keep punctuation intact in modern and legacy ASIC files."""
+    text = "ASX Code,Company Name\nABC,Smith\u2019s Ltd\n"
+    for encoding in ("utf-16", "utf-8-sig", "cp1252"):
+        rows = parse_csv_content(text.encode(encoding), date(2024, 1, 15))
+        assert rows[0]["company_name"] == "Smith\u2019s Ltd"
+
+
+def test_australian_dollar_prefix():
+    """Strip the whole currency marker before removing dollar signs."""
+    assert clean_numeric_value("A$1,234.50") == "1234.50"
+
+
+def test_header_only_report():
+    """A recognized header without any rows is still a valid report."""
+    assert parse_csv_content(b"ASX Code,Company Name\n", date(2024, 1, 15)) == []

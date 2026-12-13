@@ -1,5 +1,6 @@
 """CSV parsing with header normalization and type coercion."""
 
+import codecs
 import csv
 import logging
 import re
@@ -126,8 +127,7 @@ def clean_numeric_value(value: Any) -> str:
     cleaned = cleaned.replace("%", "")
 
     # Remove currency symbols
-    cleaned = cleaned.replace("$", "")
-    cleaned = cleaned.replace("A$", "")
+    cleaned = cleaned.replace("A$", "").replace("$", "")
 
     return cleaned
 
@@ -217,18 +217,20 @@ def _resolve_header_mapping(
 def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]:
     """Parse CSV content and return normalized records."""
     try:
-        # Decode content (strip UTF-8 BOM if present)
-        try:
-            text_content = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
+        if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text_content = content.decode("utf-16")
+        else:
             try:
-                text_content = content.decode("latin1")
+                text_content = content.decode("utf-8-sig")
             except UnicodeDecodeError:
-                text_content = content.decode("utf-8-sig", errors="replace")
+                text_content = content.decode("cp1252")
 
         if not text_content.strip():
             logger.warning(f"Empty CSV content for {report_date}")
             return []
+
+        if text_content.lstrip().startswith("<"):
+            raise ParseError("Expected a CSV report, received markup", report_date)
 
         # Detect delimiter
         delimiter = detect_delimiter(text_content)
@@ -248,6 +250,9 @@ def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]
 
         # Create header mapping
         header_mapping = _resolve_header_mapping(original_headers, normalized_headers)
+
+        if "asx_code" not in header_mapping.values():
+            raise ParseError("Missing ASX code column", report_date)
 
         logger.debug(f"Header mapping: {header_mapping}")
 
@@ -300,6 +305,8 @@ def parse_csv_content(content: bytes, report_date: date) -> list[dict[str, Any]]
         logger.info(f"Parsed {len(records)} records for {report_date}")
         return records
 
+    except ParseError:
+        raise
     except Exception as e:
         raise ParseError(
             f"Failed to parse CSV for {report_date}", report_date, str(e)

@@ -8,11 +8,12 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 import requests
+from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from .cache import CacheManager
-from .errors import FetchError, NotFoundError, RateLimitError
+from .errors import FetchError, NotFoundError, ParseError, RateLimitError
 from .models import CacheStats, ClientSettings, FetchResult, RangeResult, ShortRecord
 from .parse import parse_csv_content, validate_records
 
@@ -220,9 +221,15 @@ class ShortsClient:
     def _parse_records(content: bytes, report_date: date) -> list[ShortRecord]:
         """Apply the same parsing and validation to cached and downloaded data."""
         records = parse_csv_content(content, report_date)
-        return [
-            ShortRecord(**record) for record in validate_records(records, report_date)
-        ]
+        try:
+            return [
+                ShortRecord(**record)
+                for record in validate_records(records, report_date)
+            ]
+        except ValidationError as exc:
+            raise ParseError(
+                "Invalid short position record", report_date, str(exc)
+            ) from exc
 
     def fetch_day(self, d: date, *, force: bool = False) -> FetchResult:
         """Fetch short selling data for a single day.

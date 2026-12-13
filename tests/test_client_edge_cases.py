@@ -9,7 +9,7 @@ import pytest
 import requests
 
 from asxshorts.client import ShortsClient
-from asxshorts.errors import FetchError, NotFoundError, RateLimitError
+from asxshorts.errors import FetchError, NotFoundError, ParseError, RateLimitError
 from asxshorts.models import ClientSettings, FetchResult, ShortRecord
 
 
@@ -641,3 +641,24 @@ def test_fetch_day_force_bypass_cache(mock_session, mock_resolver):
         # Should fetch from network
         mock_session.get.assert_called_once()
         assert result.from_cache is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"<!DOCTYPE html><html>Service unavailable</html>",
+        b"Name,Amount\nExample,12",
+        b"ASX Code,Company Name\nTOO-LONG-CODE,Example",
+    ],
+)
+def test_rejected_report_is_not_cached(
+    mock_session, mock_resolver, mock_cache, payload
+):
+    """HTTP success does not make an invalid report safe to cache."""
+    mock_session.get.return_value = Mock(status_code=200, content=payload)
+    mock_cache.read_cached.return_value = None
+    with patch("asxshorts.client.CacheManager", return_value=mock_cache):
+        client = ShortsClient(session=mock_session, resolver=mock_resolver)
+        with pytest.raises(ParseError):
+            client.fetch_day(date(2024, 1, 15))
+    mock_cache.write_cached.assert_not_called()
