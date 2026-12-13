@@ -1,14 +1,15 @@
 """Edge case tests for client.py to improve coverage."""
 
 import time
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from email.utils import format_datetime
 from unittest.mock import Mock, patch
 
 import pytest
 import requests
 
 from asxshorts.client import ShortsClient
-from asxshorts.errors import FetchError, NotFoundError, RateLimitError
+from asxshorts.errors import FetchError, NotFoundError, ParseError, RateLimitError
 from asxshorts.models import ClientSettings, FetchResult, ShortRecord
 
 
@@ -116,7 +117,7 @@ def test_fetch_with_retry_rate_limit_no_header(mock_session, mock_resolver):
 
 
 def test_fetch_with_retry_rate_limit_non_numeric_header(mock_session, mock_resolver):
-    """Test fetch with retry encountering rate limit with HTTP-date Retry-After header."""
+    """Test fetch with retry encountering rate limit with past HTTP-date Retry-After header."""
     mock_response = Mock()
     mock_response.status_code = 429
     mock_response.headers = {"Retry-After": "Wed, 21 Oct 2025 07:28:00 GMT"}
@@ -126,10 +127,46 @@ def test_fetch_with_retry_rate_limit_non_numeric_header(mock_session, mock_resol
         client = ShortsClient(session=mock_session, resolver=mock_resolver)
 
         with pytest.raises(
-            RateLimitError, match="Rate limited, retry after 60s"
+            RateLimitError, match="Rate limited, retry after 0s"
         ) as exc_info:
             client._fetch_with_retry("https://example.com/test.csv")
-        assert exc_info.value.retry_after == 60
+        assert exc_info.value.retry_after == 0
+        assert exc_info.value.url == "https://example.com/test.csv"
+
+
+def test_fetch_with_retry_rate_limit_future_http_date(mock_session, mock_resolver):
+    """Future HTTP-date Retry-After parses delta seconds via parsedate_to_datetime."""
+    future_dt = datetime.now(UTC) + timedelta(seconds=45)
+    mock_response = Mock()
+    mock_response.status_code = 429
+    mock_response.headers = {"Retry-After": format_datetime(future_dt, usegmt=True)}
+    mock_session.get.return_value = mock_response
+
+    with patch("asxshorts.client.CacheManager"):
+        client = ShortsClient(session=mock_session, resolver=mock_resolver)
+
+        with pytest.raises(RateLimitError) as exc_info:
+            client._fetch_with_retry("https://example.com/test.csv")
+        assert 44 <= (exc_info.value.retry_after or 0) <= 46
+        assert exc_info.value.url == "https://example.com/test.csv"
+
+
+@pytest.mark.parametrize("header_value,expected", [("-10", 0), ("not-a-date", 60)])
+def test_fetch_with_retry_rate_limit_edge_headers(
+    mock_session, mock_resolver, header_value, expected
+):
+    """Negative integers clamp to 0 and invalid Retry-After values default to 60."""
+    mock_response = Mock()
+    mock_response.status_code = 429
+    mock_response.headers = {"Retry-After": header_value}
+    mock_session.get.return_value = mock_response
+
+    with patch("asxshorts.client.CacheManager"):
+        client = ShortsClient(session=mock_session, resolver=mock_resolver)
+
+        with pytest.raises(RateLimitError) as exc_info:
+            client._fetch_with_retry("https://example.com/test.csv")
+        assert exc_info.value.retry_after == expected
 
 
 def test_fetch_with_retry_request_exception(mock_session, mock_resolver):
@@ -395,10 +432,10 @@ def test_clear_cache(mock_session, mock_resolver):
 
 
 def test_session_retry_configuration():
-    """Test that session is configured with proper retry strategy."""
+    """Test that session is configured with Retry strategy when http_adapter_retries=True."""
     with patch("asxshorts.client.CacheManager"):
         with patch("asxshorts.client.DefaultResolver"):
-            settings = ClientSettings(retries=3, backoff=0.5)
+            settings = ClientSettings(retries=3, backoff=0.5, http_adapter_retries=True)
 
             with patch("requests.Session") as mock_session_class:
                 with patch("asxshorts.client.HTTPAdapter") as mock_adapter_class:
@@ -419,6 +456,47 @@ def test_session_retry_configuration():
                         # Verify adapter was created and mounted
                         mock_adapter_class.assert_called_once()
                         assert mock_session.mount.call_count == 2
+
+
+def test_session_default_disables_http_adapter_retries():
+    """Default ClientSettings disables urllib3 HTTPAdapter retries to prevent double retry."""
+    with patch("asxshorts.client.CacheManager"):
+        with patch("asxshorts.client.DefaultResolver"):
+            with patch("requests.Session") as mock_session_class:
+                with patch("asxshorts.client.HTTPAdapter") as mock_adapter_class:
+                    with patch("asxshorts.client.Retry") as mock_retry_class:
+                        mock_session = Mock()
+                        mock_session_class.return_value = mock_session
+
+                        client = ShortsClient(retries=3, backoff=0.5)
+
+                        assert client.settings.http_adapter_retries is False
+                        mock_retry_class.assert_not_called()
+                        assert (
+                            mock_adapter_class.call_args.kwargs.get("max_retries") == 0
+                        )
+
+
+def test_no_double_retry_amplification():
+    """Persistent failure with ShortsClient(retries=3) makes at most 4 HTTP attempts."""
+    with patch("asxshorts.client.CacheManager"):
+        with patch("time.sleep"):
+            client = ShortsClient(retries=3, backoff=0.01)
+
+            fail_response = requests.Response()
+            fail_response.status_code = 500
+            fail_response._content = b"server error"
+            fail_response.url = "https://example.com/test.csv"
+
+            with patch(
+                "urllib3.connectionpool.HTTPConnectionPool.urlopen",
+                side_effect=requests.exceptions.ConnectionError("boom"),
+            ) as mock_urlopen:
+                with pytest.raises(FetchError) as exc_info:
+                    client._fetch_with_retry("https://example.com/test.csv")
+
+                assert mock_urlopen.call_count == 4
+                assert exc_info.value.url == "https://example.com/test.csv"
 
 
 def test_create_session_without_http_adapter_retry():
@@ -447,11 +525,11 @@ def test_create_session_without_http_adapter_retry():
 
 
 def test_fetch_with_retry_http_error_response(mock_session, mock_resolver):
-    """Test fetch with retry when response raises HTTP error."""
+    """Test fetch with retry when response raises retryable 5xx HTTP error."""
     mock_response = Mock()
-    mock_response.status_code = 404
+    mock_response.status_code = 500
     mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
-        "404 Not Found"
+        "500 Server Error"
     )
     mock_session.get.return_value = mock_response
 
@@ -462,8 +540,82 @@ def test_fetch_with_retry_http_error_response(mock_session, mock_resolver):
                 settings=settings, session=mock_session, resolver=mock_resolver
             )
 
-            with pytest.raises(FetchError, match="Failed to fetch .* after 2 attempts"):
+            with pytest.raises(
+                FetchError, match="Failed to fetch .* after 2 attempts"
+            ) as exc_info:
                 client._fetch_with_retry("https://example.com/test.csv")
+            assert exc_info.value.url == "https://example.com/test.csv"
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 403, 404])
+def test_fetch_with_retry_permanent_4xx_fails_immediately(
+    mock_session, mock_resolver, status_code
+):
+    """Non-retryable 4xx responses fail on the first attempt without sleeping."""
+    mock_response = Mock()
+    mock_response.status_code = status_code
+    mock_session.get.return_value = mock_response
+
+    with patch("asxshorts.client.CacheManager"):
+        with patch("time.sleep") as mock_sleep:
+            settings = ClientSettings(retries=3, backoff=0.5)
+            client = ShortsClient(
+                settings=settings, session=mock_session, resolver=mock_resolver
+            )
+
+            expected_exc = NotFoundError if status_code == 404 else FetchError
+            with pytest.raises(expected_exc) as exc_info:
+                client._fetch_with_retry("https://example.com/test.csv")
+
+            mock_session.get.assert_called_once()
+            mock_sleep.assert_not_called()
+            assert exc_info.value.url == "https://example.com/test.csv"
+
+
+def test_fetch_day_populates_error_context_on_404_429_and_500(
+    mock_session, mock_resolver
+):
+    """fetch_day populates date_requested and url on NotFoundError, RateLimitError, and FetchError."""
+    target_date = date(2024, 1, 15)
+    target_url = "https://example.com/test.csv"
+    mock_resolver.url_for.return_value = target_url
+
+    mock_cache = Mock()
+    mock_cache.read_cached.return_value = None
+
+    with patch("asxshorts.client.CacheManager", return_value=mock_cache):
+        with patch("time.sleep"):
+            client = ShortsClient(
+                settings=ClientSettings(retries=1, backoff=0.01),
+                session=mock_session,
+                resolver=mock_resolver,
+            )
+
+            # 404 -> NotFoundError with date_requested & url
+            mock_session.get.return_value = Mock(status_code=404)
+            with pytest.raises(NotFoundError) as not_found_exc:
+                client.fetch_day(target_date)
+            assert not_found_exc.value.date_requested == target_date
+            assert not_found_exc.value.url == target_url
+
+            # 429 -> RateLimitError with date_requested & url
+            mock_session.get.return_value = Mock(
+                status_code=429, headers={"Retry-After": "15"}
+            )
+            with pytest.raises(RateLimitError) as rate_exc:
+                client.fetch_day(target_date)
+            assert rate_exc.value.date_requested == target_date
+            assert rate_exc.value.url == target_url
+            assert rate_exc.value.retry_after == 15
+
+            # 500 -> FetchError with date_requested & url
+            resp_500 = Mock(status_code=500)
+            resp_500.raise_for_status.side_effect = requests.exceptions.HTTPError("500")
+            mock_session.get.return_value = resp_500
+            with pytest.raises(FetchError) as fetch_exc:
+                client.fetch_day(target_date)
+            assert fetch_exc.value.date_requested == target_date
+            assert fetch_exc.value.url == target_url
 
 
 def test_fetch_day_force_bypass_cache(mock_session, mock_resolver):
@@ -489,3 +641,24 @@ def test_fetch_day_force_bypass_cache(mock_session, mock_resolver):
         # Should fetch from network
         mock_session.get.assert_called_once()
         assert result.from_cache is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"<!DOCTYPE html><html>Service unavailable</html>",
+        b"Name,Amount\nExample,12",
+        b"ASX Code,Company Name\nTOO-LONG-CODE,Example",
+    ],
+)
+def test_rejected_report_is_not_cached(
+    mock_session, mock_resolver, mock_cache, payload
+):
+    """HTTP success does not make an invalid report safe to cache."""
+    mock_session.get.return_value = Mock(status_code=200, content=payload)
+    mock_cache.read_cached.return_value = None
+    with patch("asxshorts.client.CacheManager", return_value=mock_cache):
+        client = ShortsClient(session=mock_session, resolver=mock_resolver)
+        with pytest.raises(ParseError):
+            client.fetch_day(date(2024, 1, 15))
+    mock_cache.write_cached.assert_not_called()

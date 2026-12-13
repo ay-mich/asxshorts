@@ -27,14 +27,17 @@ class FetchError(Exception):
 class NotFoundError(FetchError):
     """Data not found for specified date."""
 
-    def __init__(self, date_requested: date, url: str | None = None):
+    def __init__(self, date_requested: date | None = None, url: str | None = None):
         """Initialize NotFoundError.
 
         Args:
             date_requested: Date for which data was not found.
             url: URL that was checked for data.
         """
-        message = f"No data found for date {date_requested.strftime('%Y-%m-%d')}"
+        if date_requested is not None:
+            message = f"No data found for date {date_requested.strftime('%Y-%m-%d')}"
+        else:
+            message = "No data found"
         if url:
             message += f" at URL: {url}"
         super().__init__(message, date_requested, url)
@@ -44,15 +47,21 @@ class RateLimitError(FetchError):
     """Rate limit exceeded."""
 
     def __init__(
-        self, message: str = "Rate limit exceeded", retry_after: int | None = None
+        self,
+        message: str = "Rate limit exceeded",
+        retry_after: int | None = None,
+        date_requested: date | None = None,
+        url: str | None = None,
     ):
         """Initialize RateLimitError.
 
         Args:
             message: Error message.
             retry_after: Number of seconds to wait before retrying.
+            date_requested: Date that was being fetched when rate limited.
+            url: URL that was being accessed when rate limited.
         """
-        super().__init__(message)
+        super().__init__(message, date_requested=date_requested, url=url)
         self.retry_after = retry_after
 
 
