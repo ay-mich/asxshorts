@@ -1,8 +1,10 @@
 """Main ShortsClient for fetching ASX short selling data."""
 
 import logging
+import math
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import requests
@@ -26,6 +28,34 @@ from .resolve import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_retry_after(raw_value: str | None) -> int:
+    """Parse an HTTP Retry-After header (integer seconds or RFC 9110 HTTP-date).
+
+    Args:
+        raw_value: Raw header value, or None if absent.
+
+    Returns:
+        Non-negative delay in seconds, defaulting to 60 if missing or invalid.
+    """
+    if raw_value is None:
+        return 60
+    value = raw_value.strip()
+    if not value:
+        return 60
+    try:
+        return max(0, int(value))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return 60
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    delta = (target - datetime.now(UTC)).total_seconds()
+    return max(0, math.ceil(delta))
 
 
 class ShortsClient:
@@ -55,6 +85,9 @@ class ShortsClient:
 
         # Initialize components
         self.cache = CacheManager(self.settings.cache_dir)
+        self._adapter_retries_enabled = (
+            session is None and self.settings.http_adapter_retries
+        )
         self.session = session or self._create_session()
         if resolver is not None:
             self.resolver = resolver
@@ -100,25 +133,49 @@ class ShortsClient:
 
         return session
 
-    def _fetch_with_retry(self, url: str) -> bytes:
+    def _fetch_with_retry(self, url: str, date_requested: date | None = None) -> bytes:
         """Fetch URL content with exponential backoff retry."""
-        last_exception = None
+        last_exception: Exception | None = None
+        max_attempts = (
+            1
+            if getattr(self, "_adapter_retries_enabled", False)
+            else self.settings.retries + 1
+        )
 
-        for attempt in range(self.settings.retries + 1):
+        for attempt in range(max_attempts):
             try:
                 logger.debug(f"Fetching {url} (attempt {attempt + 1})")
 
                 response = self.session.get(url, timeout=self.settings.timeout)
 
+                status_code = response.status_code
+
                 # Handle rate limiting
-                if response.status_code == 429:
-                    raw_retry_after = response.headers.get("Retry-After", "60")
-                    try:
-                        retry_after = int(raw_retry_after)
-                    except (TypeError, ValueError):
-                        retry_after = 60
+                if status_code == 429:
+                    raw_retry_after = response.headers.get(
+                        "Retry-After"
+                    ) or response.headers.get("retry-after")
+                    retry_after = _parse_retry_after(raw_retry_after)
                     raise RateLimitError(
-                        f"Rate limited, retry after {retry_after}s", retry_after
+                        f"Rate limited, retry after {retry_after}s",
+                        retry_after=retry_after,
+                        date_requested=date_requested,
+                        url=url,
+                    )
+
+                # Fail immediately on permanent client errors
+                if status_code == 404:
+                    raise NotFoundError(date_requested=date_requested, url=url)
+
+                if (
+                    isinstance(status_code, int)
+                    and 400 <= status_code < 500
+                    and status_code != 408
+                ):
+                    raise FetchError(
+                        f"Client error HTTP {status_code} fetching {url}",
+                        date_requested=date_requested,
+                        url=url,
                     )
 
                 response.raise_for_status()
@@ -130,7 +187,22 @@ class ShortsClient:
 
             except requests.exceptions.RequestException as e:
                 last_exception = e
-                if attempt < self.settings.retries:
+                resp = getattr(e, "response", None)
+                resp_status = getattr(resp, "status_code", None)
+                if resp_status == 404:
+                    raise NotFoundError(date_requested=date_requested, url=url) from e
+                if (
+                    isinstance(resp_status, int)
+                    and 400 <= resp_status < 500
+                    and resp_status not in (408, 429)
+                ):
+                    raise FetchError(
+                        f"Client error HTTP {resp_status} fetching {url}: {e}",
+                        date_requested=date_requested,
+                        url=url,
+                    ) from e
+
+                if attempt < max_attempts - 1:
                     sleep_time = self.settings.backoff * (2**attempt)
                     logger.warning(
                         f"Request failed (attempt {attempt + 1}): {e}. Retrying in {sleep_time}s"
@@ -140,7 +212,9 @@ class ShortsClient:
                     logger.error(f"All retry attempts failed for {url}")
 
         raise FetchError(
-            f"Failed to fetch {url} after {self.settings.retries + 1} attempts: {last_exception}"
+            f"Failed to fetch {url} after {max_attempts} attempts: {last_exception}",
+            date_requested=date_requested,
+            url=url,
         )
 
     @staticmethod
@@ -198,7 +272,18 @@ class ShortsClient:
             raise
 
         # Fetch content
-        content = self._fetch_with_retry(url)
+        try:
+            content = self._fetch_with_retry(url)
+        except NotFoundError as exc:
+            if exc.date_requested is None:
+                raise NotFoundError(d, url=exc.url or url) from exc
+            raise
+        except FetchError as exc:
+            if exc.date_requested is None:
+                exc.date_requested = d
+            if exc.url is None:
+                exc.url = url
+            raise
 
         record_models = self._parse_records(content, d)
 

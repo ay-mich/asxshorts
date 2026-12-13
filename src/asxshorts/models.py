@@ -128,7 +128,7 @@ class ClientSettings(BaseSettings):
         default=0.5, gt=0, le=10, description="Exponential backoff base for retries"
     )
     http_adapter_retries: bool = Field(
-        default=True,
+        default=False,
         description="Enable urllib3 HTTPAdapter retry strategy at the session level.",
     )
 
