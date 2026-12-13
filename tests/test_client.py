@@ -320,3 +320,47 @@ class TestShortsClient:
             "Short Qty": "2000",
             "Issued Qty": "200000",
         }
+
+    def test_fetch_day_absent_in_asic_index_skips_default_probes(self):
+        """Absent date in non-empty ASIC index avoids DefaultResolver HTTP probes."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20240112", "version": "01"}]
+        mock_session.get.return_value = index_resp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = ClientSettings(cache_dir=tmpdir)
+            client = ShortsClient(settings=settings, session=mock_session)
+
+            with pytest.raises(NotFoundError):
+                client.fetch_day(date(2024, 1, 13))
+
+        mock_session.get.assert_called_once_with(
+            "https://download.asic.gov.au/short-selling/short-selling-data.json",
+            timeout=20,
+        )
+        mock_session.head.assert_not_called()
+
+    def test_fetch_day_asic_index_hit_avoids_head_round_trip(self):
+        """Unambiguous ASIC index hit fetches CSV without issuing a HEAD request."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20240115", "version": "01"}]
+
+        csv_resp = Mock()
+        csv_resp.status_code = 200
+        csv_resp.raise_for_status.return_value = None
+        csv_resp.content = b"Product,Short Qty,Issued Qty\nBHP,100,1000\n"
+
+        mock_session.get.side_effect = [index_resp, csv_resp]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = ClientSettings(cache_dir=tmpdir)
+            client = ShortsClient(settings=settings, session=mock_session)
+            result = client.fetch_day(date(2024, 1, 15))
+
+        assert result.record_count == 1
+        assert mock_session.get.call_count == 2
+        mock_session.head.assert_not_called()

@@ -38,17 +38,30 @@ class AsicResolver:
     INDEX_PATH = "/short-selling/short-selling-data.json"
     CSV_DIR = "/short-selling/"
 
-    def __init__(self, base_url: str, session: requests.Session):
+    def __init__(
+        self,
+        base_url: str,
+        session: requests.Session,
+        verify_head: bool = False,
+    ):
         """Create a resolver using the ASIC JSON feed.
 
         Args:
             base_url: Base URL such as "https://download.asic.gov.au".
             session: A configured ``requests.Session`` for HTTP calls.
+            verify_head: When True, verify resolved URLs with a ``HEAD`` request
+                even for unambiguous index hits. Defaults to False.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
+        self.verify_head = verify_head
         # Simple in-memory cache of the index JSON for the lifetime of this resolver
         self._index_cache: list[dict] | None = None
+
+    @property
+    def has_index(self) -> bool:
+        """Return True when a non-empty authoritative ASIC index is loaded."""
+        return bool(self._index_cache)
 
     def url_for(self, d: date) -> str:
         """Resolve URL for given date via ASIC JSON index."""
@@ -82,6 +95,7 @@ class AsicResolver:
         date_str_yyyymmdd = d.strftime("%Y%m%d")
         date_str_dash = d.strftime("%Y-%m-%d")
 
+        candidates: list[str] = []
         for entry in self._index_cache:
             try:
                 # Normalize date
@@ -128,19 +142,29 @@ class AsicResolver:
                     fname = f"RR{date_str_yyyymmdd}-{version}-SSDailyAggShortPos.csv"
                     url = self.base_url + self.CSV_DIR + fname
 
-                # HEAD check (optional)
-                try:
-                    r = self.session.head(url, timeout=10)
-                    if r.status_code == 200:
-                        return url
-                except requests.RequestException:
-                    # Fall through to try other entries
-                    pass
+                if url not in candidates:
+                    candidates.append(url)
             except (KeyError, ValueError, TypeError, AttributeError):
                 # KeyError: missing expected keys in entry dict
                 # ValueError: invalid data conversion (e.g., str to int)
                 # TypeError: unexpected data types
                 # AttributeError: missing methods/attributes on objects
+                continue
+
+        if not candidates:
+            raise NotFoundError(d)
+
+        # Unambiguous single index hit avoids an extra HEAD round-trip unless requested.
+        if len(candidates) == 1 and not self.verify_head:
+            return candidates[0]
+
+        for url in candidates:
+            try:
+                r = self.session.head(url, timeout=10)
+                if r.status_code == 200:
+                    return url
+            except requests.RequestException:
+                # Fall through to try other candidates
                 continue
 
         raise NotFoundError(d)
@@ -262,23 +286,35 @@ class DefaultResolver:
 class CompositeResolver:
     """Try ASIC index resolution first, then default heuristics."""
 
-    def __init__(self, base_url: str, session: requests.Session):
+    def __init__(
+        self,
+        base_url: str,
+        session: requests.Session,
+        verify_head: bool = False,
+    ):
         """Initialize a composite resolver that tries ASIC first then defaults.
 
         Args:
             base_url: Base URL for the target website.
             session: HTTP session used by both underlying resolvers.
+            verify_head: Passed to ``AsicResolver`` to control optional HEAD checks.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
-        self.asic = AsicResolver(self.base_url, self.session)
+        self.asic = AsicResolver(self.base_url, self.session, verify_head=verify_head)
         self.default = DefaultResolver(self.base_url, self.session)
 
     def url_for(self, d: date) -> str:
-        """Resolve URL by trying ASIC index first, then default heuristics."""
+        """Resolve URL by trying ASIC index first, then default heuristics.
+
+        When the ASIC JSON index is loaded and non-empty, its absence for ``d``
+        is treated as authoritative and ``DefaultResolver`` fallback is skipped.
+        """
         try:
             return self.asic.url_for(d)
         except NotFoundError:
+            if getattr(self.asic, "has_index", False) is True:
+                raise
             return self.default.url_for(d)
 
     def _parse_html_for_date(
