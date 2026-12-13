@@ -561,3 +561,41 @@ class TestCompositeResolver:
             == f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
         )
         self.session.head.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            [{"unknown": "value"}],
+            [None],
+            [{"date": "20231216", "url": "https://[invalid"}],
+            [{"date": "20230230", "version": 1}],
+            [{"date": "20231216"}],
+            [{"date": "20231215", "version": 1}, {"date": None}],
+            {"data": "invalid"},
+            None,
+        ],
+    )
+    def test_unusable_index_falls_back(self, payload):
+        resolver = CompositeResolver(self.base_url, self.session)
+        self.session.get.return_value.json.return_value = payload
+        self.session.head.return_value.status_code = 200
+        assert (
+            resolver.url_for(self.test_date)
+            == f"{self.base_url}/data/short-selling/20231216.csv"
+        )
+
+    def test_candidate_timeouts_fall_back(self):
+        resolver = CompositeResolver(self.base_url, self.session)
+        self.session.get.return_value.json.return_value = [
+            {"date": "20231216", "version": version} for version in (1, 2)
+        ]
+        self.session.head.side_effect = [
+            requests.Timeout(),
+            requests.Timeout(),
+            Mock(status_code=200),
+        ]
+        assert (
+            resolver.url_for(self.test_date)
+            == f"{self.base_url}/data/short-selling/20231216.csv"
+        )
+        assert self.session.head.call_count == 3

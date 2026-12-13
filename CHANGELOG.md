@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Skip redundant `DefaultResolver` HTTP probes when `AsicResolver` loads a non-empty authoritative index and add `verify_head: bool = False` on `AsicResolver` to avoid extra `HEAD` round-trips for unambiguous index hits.
+- Skip redundant probes when the ASIC index confirms a report is absent or provides one clear match. Keep fallback lookups for unusable indexes and failed verification.
 - Fix ASIC `Product` and `Product Code` header mapping, strip UTF-8 BOM during CSV decoding, and populate `ShortRecord.raw` with original row values.
 
 ## [0.1.3] - 2026-12-09
