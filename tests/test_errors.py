@@ -46,6 +46,14 @@ class TestFetchError:
         assert error.date_requested == test_date
         assert error.url == test_url
 
+    def test_init_with_url_only(self):
+        """Test initialization with URL and no date."""
+        test_url = "https://example.com/data.csv"
+        error = NotFoundError(url=test_url)
+        assert str(error) == "No data found at URL: https://example.com/data.csv"
+        assert error.date_requested is None
+        assert error.url == test_url
+
     def test_inheritance(self):
         """Test that FetchError inherits from Exception."""
         error = FetchError("Test error")
@@ -74,6 +82,14 @@ class TestNotFoundError:
         )
         assert str(error) == expected_message
         assert error.date_requested == test_date
+        assert error.url == test_url
+
+    def test_init_with_url_only(self):
+        """Test initialization with URL and no date."""
+        test_url = "https://example.com/data.csv"
+        error = NotFoundError(url=test_url)
+        assert str(error) == "No data found at URL: https://example.com/data.csv"
+        assert error.date_requested is None
         assert error.url == test_url
 
     def test_inheritance(self):
@@ -127,9 +143,26 @@ class TestRateLimitError:
         """Test initialization with all parameters."""
         custom_message = "Too many requests"
         retry_seconds = 120
-        error = RateLimitError(custom_message, retry_after=retry_seconds)
+        test_date = date(2023, 12, 15)
+        test_url = "https://example.com/data.csv"
+        error = RateLimitError(
+            custom_message,
+            retry_after=retry_seconds,
+            date_requested=test_date,
+            url=test_url,
+        )
         assert str(error) == custom_message
         assert error.retry_after == retry_seconds
+        assert error.date_requested == test_date
+        assert error.url == test_url
+
+    def test_init_with_url_only(self):
+        """Test initialization with URL and no date."""
+        test_url = "https://example.com/data.csv"
+        error = NotFoundError(url=test_url)
+        assert str(error) == "No data found at URL: https://example.com/data.csv"
+        assert error.date_requested is None
+        assert error.url == test_url
 
     def test_inheritance(self):
         """Test that RateLimitError inherits from FetchError."""
@@ -178,6 +211,14 @@ class TestParseError:
         assert error.date_requested == test_date
         assert error.details == details
 
+    def test_init_with_url_only(self):
+        """Test initialization with URL and no date."""
+        test_url = "https://example.com/data.csv"
+        error = NotFoundError(url=test_url)
+        assert str(error) == "No data found at URL: https://example.com/data.csv"
+        assert error.date_requested is None
+        assert error.url == test_url
+
     def test_inheritance(self):
         """Test that ParseError inherits from FetchError."""
         error = ParseError("CSV parsing failed")
@@ -214,6 +255,14 @@ class TestCacheError:
         error = CacheError("Cache write failed", cache_path=cache_path)
         assert str(error) == "Cache write failed"
         assert error.cache_path == cache_path
+
+    def test_init_with_url_only(self):
+        """Test initialization with URL and no date."""
+        test_url = "https://example.com/data.csv"
+        error = NotFoundError(url=test_url)
+        assert str(error) == "No data found at URL: https://example.com/data.csv"
+        assert error.date_requested is None
+        assert error.url == test_url
 
     def test_inheritance(self):
         """Test that CacheError inherits from FetchError."""

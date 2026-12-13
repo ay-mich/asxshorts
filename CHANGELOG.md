@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Fix double-retry amplification by defaulting `ClientSettings.http_adapter_retries` to `False`, fail immediately on permanent 4xx responses (`400`, `401`, `403`, `404`), parse RFC 9110 HTTP-date `Retry-After` headers, and populate `url` and `date_requested` on `FetchError` and `RateLimitError`.
 - Fix ASIC `Product` and `Product Code` header mapping, strip UTF-8 BOM during CSV decoding, and populate `ShortRecord.raw` with original row values.
 
 ## [0.1.3] - 2026-12-09
