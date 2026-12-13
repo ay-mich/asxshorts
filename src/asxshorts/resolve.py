@@ -27,6 +27,10 @@ class UrlResolver(Protocol):
         ...
 
 
+class _DateAbsentFromIndex(NotFoundError):
+    """A valid ASIC index explicitly excludes the requested date."""
+
+
 class AsicResolver:
     """Resolve URLs using ASIC JSON index feed.
 
@@ -38,17 +42,25 @@ class AsicResolver:
     INDEX_PATH = "/short-selling/short-selling-data.json"
     CSV_DIR = "/short-selling/"
 
-    def __init__(self, base_url: str, session: requests.Session):
+    def __init__(
+        self,
+        base_url: str,
+        session: requests.Session,
+        verify_head: bool = False,
+    ):
         """Create a resolver using the ASIC JSON feed.
 
         Args:
             base_url: Base URL such as "https://download.asic.gov.au".
             session: A configured ``requests.Session`` for HTTP calls.
+            verify_head: When True, verify resolved URLs with a ``HEAD`` request
+                even for unambiguous index hits. Defaults to False.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
+        self.verify_head = verify_head
         # Simple in-memory cache of the index JSON for the lifetime of this resolver
-        self._index_cache: list[dict] | None = None
+        self._index_cache: list[object] | None = None
 
     def url_for(self, d: date) -> str:
         """Resolve URL for given date via ASIC JSON index."""
@@ -64,11 +76,13 @@ class AsicResolver:
 
             # Normalize entries list from various possible JSON shapes
             if isinstance(data, list):
-                entries: list[dict] = data
-            else:
+                entries: list[object] = data
+            elif isinstance(data, dict):
                 entries = data.get("data") or data.get("files") or []
                 if not isinstance(entries, list):
                     entries = []
+            else:
+                entries = []
             self._index_cache = entries
 
         # The JSON structure contains entries with fields including date, version and/or filename/url.
@@ -80,67 +94,58 @@ class AsicResolver:
         version_keys = ("version", "ver")
         file_keys = ("file", "filename", "fileName", "href", "url")
         date_str_yyyymmdd = d.strftime("%Y%m%d")
-        date_str_dash = d.strftime("%Y-%m-%d")
-
+        candidates: list[str] = []
+        can_confirm_absence = bool(self._index_cache)
         for entry in self._index_cache:
+            if not isinstance(entry, dict):
+                can_confirm_absence = False
+                continue
+            raw_date = next((entry[k] for k in target_keys if k in entry), None)
             try:
-                # Normalize date
-                found_date = None
-                for dk in target_keys:
-                    if dk in entry:
-                        val = str(entry[dk])
-                        # Strip non-digits for parsing, keep dash format too
-                        if val.isdigit() and len(val) == 8:
-                            found_date = f"{val[:4]}-{val[4:6]}-{val[6:8]}"
-                        else:
-                            found_date = val
-                        break
-                if not found_date:
-                    continue
+                entry_date = date.fromisoformat(str(raw_date))
+            except ValueError:
+                can_confirm_absence = False
+                continue
+            if entry_date != d:
+                continue
 
-                if found_date not in (date_str_dash, date_str_yyyymmdd):
-                    # Format mismatch: also compare raw digits
-                    raw_digits = found_date.replace("-", "")
-                    if raw_digits != date_str_yyyymmdd:
-                        continue
-
-                # If filename/url is provided directly, prefer it
-                direct_url = None
-                for fk in file_keys:
-                    if fk in entry:
-                        direct_url = str(entry[fk])
-                        break
-
-                if direct_url:
-                    if direct_url.startswith("http"):
-                        url = direct_url
-                    else:
-                        url = urljoin(self.base_url + "/short-selling/", direct_url)
-                else:
-                    # Otherwise construct using version if available
-                    version = None
-                    for vk in version_keys:
-                        if vk in entry:
-                            version = str(entry[vk]).zfill(2)
-                            break
-                    if version is None:
-                        continue
-                    fname = f"RR{date_str_yyyymmdd}-{version}-SSDailyAggShortPos.csv"
-                    url = self.base_url + self.CSV_DIR + fname
-
-                # HEAD check (optional)
+            # A matching row without a usable URL, or failed verification,
+            # is different from an index that omits this date.
+            can_confirm_absence = False
+            direct_url = next((entry[k] for k in file_keys if entry.get(k)), None)
+            if isinstance(direct_url, str) and direct_url.strip():
                 try:
-                    r = self.session.head(url, timeout=10)
-                    if r.status_code == 200:
-                        return url
-                except requests.RequestException:
-                    # Fall through to try other entries
-                    pass
-            except (KeyError, ValueError, TypeError, AttributeError):
-                # KeyError: missing expected keys in entry dict
-                # ValueError: invalid data conversion (e.g., str to int)
-                # TypeError: unexpected data types
-                # AttributeError: missing methods/attributes on objects
+                    url = urljoin(self.base_url + "/short-selling/", direct_url.strip())
+                except ValueError:
+                    continue
+            else:
+                version = next(
+                    (entry[k] for k in version_keys if entry.get(k) is not None), None
+                )
+                if not isinstance(version, (int, str)) or not str(version).strip():
+                    continue
+                fname = f"RR{date_str_yyyymmdd}-{str(version).zfill(2)}-SSDailyAggShortPos.csv"
+                url = self.base_url + self.CSV_DIR + fname
+
+            if url not in candidates:
+                candidates.append(url)
+
+        if can_confirm_absence:
+            raise _DateAbsentFromIndex(d)
+        if not candidates:
+            raise NotFoundError(d)
+
+        # Unambiguous single index hit avoids an extra HEAD round-trip unless requested.
+        if len(candidates) == 1 and not self.verify_head:
+            return candidates[0]
+
+        for url in candidates:
+            try:
+                r = self.session.head(url, timeout=10)
+                if r.status_code == 200:
+                    return url
+            except requests.RequestException:
+                # Fall through to try other candidates
                 continue
 
         raise NotFoundError(d)
@@ -262,22 +267,33 @@ class DefaultResolver:
 class CompositeResolver:
     """Try ASIC index resolution first, then default heuristics."""
 
-    def __init__(self, base_url: str, session: requests.Session):
+    def __init__(
+        self,
+        base_url: str,
+        session: requests.Session,
+        verify_head: bool = False,
+    ):
         """Initialize a composite resolver that tries ASIC first then defaults.
 
         Args:
             base_url: Base URL for the target website.
             session: HTTP session used by both underlying resolvers.
+            verify_head: Passed to ``AsicResolver`` to control optional HEAD checks.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
-        self.asic = AsicResolver(self.base_url, self.session)
+        self.asic = AsicResolver(self.base_url, self.session, verify_head=verify_head)
         self.default = DefaultResolver(self.base_url, self.session)
 
     def url_for(self, d: date) -> str:
-        """Resolve URL by trying ASIC index first, then default heuristics."""
+        """Resolve URL by trying ASIC index first, then default heuristics.
+
+        Skip fallback only when a usable index confirms the date is absent.
+        """
         try:
             return self.asic.url_for(d)
+        except _DateAbsentFromIndex:
+            raise
         except NotFoundError:
             return self.default.url_for(d)
 

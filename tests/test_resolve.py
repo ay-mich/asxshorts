@@ -7,7 +7,12 @@ import pytest
 import requests
 
 from asxshorts.errors import NotFoundError
-from asxshorts.resolve import AsicResolver, ConfigurableResolver, DefaultResolver
+from asxshorts.resolve import (
+    AsicResolver,
+    CompositeResolver,
+    ConfigurableResolver,
+    DefaultResolver,
+)
 
 
 class TestDefaultResolver:
@@ -253,6 +258,55 @@ class TestAsicResolver:
 
         expected = f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
         assert result == expected
+        self.session.head.assert_not_called()
+
+    def test_url_for_verify_head_true(self):
+        """Issues HEAD verification when verify_head=True."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=True)
+
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [{"date": "20231215", "version": "02"}]
+        self.session.get.return_value = mock_resp
+        self.session.head.return_value = Mock(status_code=200)
+
+        result = resolver.url_for(self.test_date)
+
+        expected = f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        assert result == expected
+        self.session.head.assert_called_once_with(expected, timeout=10)
+
+    def test_url_for_ambiguous_entries_verifies_head(self):
+        """Ambiguous multiple entries for a date probe with HEAD even if verify_head=False."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=False)
+
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [
+            {"date": "20231215", "version": "01"},
+            {"date": "20231215", "version": "02"},
+        ]
+        self.session.get.return_value = mock_resp
+        self.session.head.side_effect = [Mock(status_code=404), Mock(status_code=200)]
+
+        result = resolver.url_for(self.test_date)
+
+        expected = f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        assert result == expected
+        assert self.session.head.call_count == 2
+
+    def test_url_for_verify_head_404_raises(self):
+        """Raises NotFoundError when verify_head=True and HEAD returns 404."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=True)
+
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [{"date": "20231215", "version": "02"}]
+        self.session.get.return_value = mock_resp
+        self.session.head.return_value = Mock(status_code=404)
+
+        with pytest.raises(NotFoundError):
+            resolver.url_for(self.test_date)
 
     def test_url_for_not_found(self):
         """Raises NotFoundError when date is not present in index."""
@@ -430,3 +484,118 @@ class TestAsicResolver:
         ]
 
         assert attempted_urls == expected_urls
+
+
+class TestCompositeResolver:
+    """Tests for CompositeResolver authoritative ASIC index handling."""
+
+    def setup_method(self):
+        """Set up test fixtures."""
+        self.session = Mock(spec=requests.Session)
+        self.base_url = "https://download.asic.gov.au"
+        self.test_date = date(2023, 12, 16)  # Absent weekend date
+
+    def test_skips_default_fallback_when_asic_index_non_empty(self):
+        """Non-empty ASIC index absence raises NotFoundError without DefaultResolver calls."""
+        resolver = CompositeResolver(self.base_url, self.session)
+
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20231215", "version": "01"}]
+        self.session.get.return_value = index_resp
+
+        with pytest.raises(NotFoundError) as exc_info:
+            resolver.url_for(self.test_date)
+
+        assert exc_info.value.date_requested == self.test_date
+        # Only the single JSON index GET should have fired; zero DefaultResolver calls.
+        self.session.get.assert_called_once_with(
+            f"{self.base_url}/short-selling/short-selling-data.json", timeout=20
+        )
+        self.session.head.assert_not_called()
+
+    def test_falls_back_to_default_when_asic_index_empty(self):
+        """Empty ASIC JSON index falls back to DefaultResolver."""
+        resolver = CompositeResolver(self.base_url, self.session)
+
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = []
+        self.session.get.return_value = index_resp
+        self.session.head.return_value = Mock(status_code=200)
+
+        result = resolver.url_for(self.test_date)
+
+        assert result == f"{self.base_url}/data/short-selling/20231216.csv"
+        self.session.head.assert_called_once_with(
+            f"{self.base_url}/data/short-selling/20231216.csv", timeout=10
+        )
+
+    def test_falls_back_to_default_when_asic_index_fails(self):
+        """Failed ASIC JSON index fetch falls back to DefaultResolver."""
+        resolver = CompositeResolver(self.base_url, self.session)
+
+        self.session.get.side_effect = requests.RequestException("index down")
+        self.session.head.return_value = Mock(status_code=200)
+
+        result = resolver.url_for(self.test_date)
+
+        assert result == f"{self.base_url}/data/short-selling/20231216.csv"
+        self.session.head.assert_called_once_with(
+            f"{self.base_url}/data/short-selling/20231216.csv", timeout=10
+        )
+
+    def test_success_avoids_head_round_trip(self):
+        """Unambiguous ASIC index hit returns CSV URL without a HEAD check."""
+        resolver = CompositeResolver(self.base_url, self.session)
+
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20231215", "version": "02"}]
+        self.session.get.return_value = index_resp
+
+        result = resolver.url_for(date(2023, 12, 15))
+
+        assert (
+            result
+            == f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        )
+        self.session.head.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            [{"unknown": "value"}],
+            [None],
+            [{"date": "20231216", "url": "https://[invalid"}],
+            [{"date": "20230230", "version": 1}],
+            [{"date": "20231216"}],
+            [{"date": "20231215", "version": 1}, {"date": None}],
+            {"data": "invalid"},
+            None,
+        ],
+    )
+    def test_unusable_index_falls_back(self, payload):
+        resolver = CompositeResolver(self.base_url, self.session)
+        self.session.get.return_value.json.return_value = payload
+        self.session.head.return_value.status_code = 200
+        assert (
+            resolver.url_for(self.test_date)
+            == f"{self.base_url}/data/short-selling/20231216.csv"
+        )
+
+    def test_candidate_timeouts_fall_back(self):
+        resolver = CompositeResolver(self.base_url, self.session)
+        self.session.get.return_value.json.return_value = [
+            {"date": "20231216", "version": version} for version in (1, 2)
+        ]
+        self.session.head.side_effect = [
+            requests.Timeout(),
+            requests.Timeout(),
+            Mock(status_code=200),
+        ]
+        assert (
+            resolver.url_for(self.test_date)
+            == f"{self.base_url}/data/short-selling/20231216.csv"
+        )
+        assert self.session.head.call_count == 3
