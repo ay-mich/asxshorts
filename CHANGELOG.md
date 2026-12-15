@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Use Sydney's calendar date for `fetch today`, `fetch yesterday`, and ASIC publish-lag notes on all hosts.
 - Skip redundant probes when the ASIC index confirms a report is absent or provides one clear match. Keep fallback lookups for unusable indexes and failed verification.
 - Fix double-retry amplification by defaulting `ClientSettings.http_adapter_retries` to `False`, fail immediately on permanent 4xx responses (`400`, `401`, `403`, `404`), parse RFC 9110 HTTP-date `Retry-After` headers, and populate `url` and `date_requested` on `FetchError` and `RateLimitError`.
 - Reject invalid reports before caching them, decode UTF-16 and Windows-1252 CSVs, and handle Australian dollar prefixes.

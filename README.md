@@ -63,6 +63,8 @@ asxshorts cache cleanup --max-age 30
 
 ![ASX Shorts exports 3,251 records across five dates to JSON](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/range-export.png)
 
+`asxshorts fetch today`, `asxshorts fetch yesterday`, and publication lag notes use the calendar date in Sydney (`Australia/Sydney`).
+
 Run `asxshorts --help` for more commands and options.
 
 ### DataFrames

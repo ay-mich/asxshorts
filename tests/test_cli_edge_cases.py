@@ -1,13 +1,13 @@
 """Tests for CLI edge cases and error handling."""
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import Mock, patch
 
 import pytest
 from typer.testing import CliRunner
 
-from asxshorts.cli import app
+from asxshorts.cli import _within_publish_lag, app
 from asxshorts.errors import FetchError, NotFoundError
 from asxshorts.models import FetchResult, RangeResult
 
@@ -361,28 +361,51 @@ def test_parse_date_invalid_format(runner):
     assert "Invalid date format" in result.stderr
 
 
-def test_parse_date_today(runner, sample_fetch_result):
-    """Test fetch with 'today' keyword."""
-    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
-        mock_client = Mock()
-        mock_client_class.return_value = mock_client
-        mock_client.fetch_day.return_value = sample_fetch_result
+@pytest.fixture(
+    params=[
+        # Sydney midnight is 13:00 UTC in January and 14:00 UTC in July.
+        (datetime(2026, 1, 15, 12, 59, 59, tzinfo=UTC), date(2026, 1, 15)),
+        (datetime(2026, 1, 15, 13, tzinfo=UTC), date(2026, 1, 16)),
+        (datetime(2026, 7, 15, 13, 59, 59, tzinfo=UTC), date(2026, 7, 15)),
+        (datetime(2026, 7, 15, 14, tzinfo=UTC), date(2026, 7, 16)),
+    ],
+    ids=["before-aedt", "midnight-aedt", "before-aest", "midnight-aest"],
+)
+def sydney_today(request):
+    """Freeze a UTC host clock on either side of midnight in Sydney."""
+    instant, market_date = request.param
+    with (
+        patch("asxshorts.cli.date", wraps=date) as host_date,
+        patch("asxshorts.cli.datetime", create=True) as clock,
+    ):
+        host_date.today.return_value = instant.date()
+        clock.now.side_effect = instant.astimezone
+        yield market_date
 
-        result = runner.invoke(app, ["fetch", "today"])
+
+@pytest.mark.parametrize("keyword,days_ago", [("today", 0), ("yesterday", 1)])
+def test_fetch_relative_date(
+    runner, sample_fetch_result, sydney_today, keyword, days_ago
+):
+    """Resolve relative dates on the Sydney calendar."""
+    with patch("asxshorts.cli.ShortsClient") as client:
+        fetch_day = client.return_value.fetch_day
+        fetch_day.return_value = sample_fetch_result
+
+        result = runner.invoke(app, ["fetch", keyword])
 
         assert result.exit_code == 0
+        fetch_day.assert_called_once_with(
+            sydney_today - timedelta(days=days_ago), force=False
+        )
 
 
-def test_parse_date_yesterday(runner, sample_fetch_result):
-    """Test fetch with 'yesterday' keyword."""
-    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
-        mock_client = Mock()
-        mock_client_class.return_value = mock_client
-        mock_client.fetch_day.return_value = sample_fetch_result
-
-        result = runner.invoke(app, ["fetch", "yesterday"])
-
-        assert result.exit_code == 0
+def test_publish_lag_uses_sydney_date(sydney_today):
+    """Include both ends of the lag window and exclude the adjacent days."""
+    assert _within_publish_lag(sydney_today, 7)
+    assert _within_publish_lag(sydney_today - timedelta(days=7), 7)
+    assert not _within_publish_lag(sydney_today - timedelta(days=8), 7)
+    assert not _within_publish_lag(sydney_today + timedelta(days=1), 7)
 
 
 def test_main_function():
