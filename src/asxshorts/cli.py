@@ -3,10 +3,11 @@
 import json
 import logging
 import traceback
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from importlib.metadata import version as get_version
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import typer
 from dateutil.parser import parse as parse_date
@@ -16,8 +17,13 @@ from .errors import FetchError, NotFoundError
 from .models import ClientSettings
 
 
+def asx_today() -> date:
+    """Return the current calendar date in Sydney, including daylight saving."""
+    return datetime.now(ZoneInfo("Australia/Sydney")).date()
+
+
 def _within_publish_lag(d: date, lag_days: int) -> bool:
-    today = date.today()
+    today = asx_today()
     return d >= (today - timedelta(days=lag_days)) and d <= today
 
 
@@ -61,7 +67,7 @@ def _write_json(data: dict[str, Any], output: Path | None) -> None:
 @app.command()
 def fetch(
     date_str: str = typer.Argument(
-        ..., help="Date to fetch (YYYY-MM-DD format, or 'today', 'yesterday')"
+        ..., help="Date to fetch (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
     ),
     output: Path | None = typer.Option(
         None, "--output", "-o", help="Output file path (JSON format)"
@@ -82,9 +88,9 @@ def fetch(
     # Parse date
     try:
         if date_str.lower() == "today":
-            target_date = date.today()
+            target_date = asx_today()
         elif date_str.lower() == "yesterday":
-            target_date = date.today() - timedelta(days=1)
+            target_date = asx_today() - timedelta(days=1)
         else:
             target_date = parse_date(date_str).date()
     except ValueError as e:
