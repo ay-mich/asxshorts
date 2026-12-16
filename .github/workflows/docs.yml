@@ -20,22 +20,23 @@ jobs:
     docs:
         runs-on: ubuntu-latest
         steps:
-            - uses: actions/checkout@v7
-
-            - name: Set up Python
-              uses: actions/setup-python@v7
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  python-version: "3.12"
-
-            - name: Install dependencies (with dev extra)
-              run: |
-                  python -m pip install --upgrade pip
-                  pip install uv
-                  uv sync --extra dev
+                persist-credentials: false
+            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+              with:
+                version: latest-known
+                require-checksums: true
+                python-version: "3.12"
+                enable-cache: true
+                cache-dependency-glob: uv.lock
+                cache-suffix: docs
+            - name: Install locked dependencies
+              run: uv sync --locked --extra dev --extra pandas --extra polars
 
             - name: Generate documentation
               run: |
-                  uv run pdoc asxshorts -o site
+                  uv run --no-sync pdoc asxshorts -o site
 
             - name: Setup Pages
               if: github.ref == 'refs/heads/main'
