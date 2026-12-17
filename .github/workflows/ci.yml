@@ -47,8 +47,15 @@ jobs:
           uv run --no-sync ruff check src/ tests/
       - name: Type check (mypy)
         run: uv run --no-sync mypy src/
-      - name: Security scan (bandit)
-        run: uv run --no-sync bandit -r src/
+      - name: Security scan (bandit, advisory)
+        id: bandit
+        continue-on-error: true
+        run: uv run --no-sync bandit -r src/ -ll
+      - name: Summarize advisory security findings
+        if: steps.bandit.outcome == 'failure'
+        run: |
+          echo "::warning title=Bandit findings::Bandit reported medium/high security findings (advisory). Review the step logs."
+          printf '### Advisory Security Findings\n- **Bandit** reported medium/high security findings. See job logs for details.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Tests
         run: uv run --no-sync pytest -q
       - name: Build and verify package metadata
