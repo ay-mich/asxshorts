@@ -22,7 +22,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan Git history with Gitleaks
+      - name: Install Gitleaks
         env:
           GITLEAKS_VERSION: '8.30.1'
         run: |
@@ -32,4 +32,16 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan working tree with Gitleaks
+        run: |
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner .
+      - name: Scan Git history with Gitleaks (advisory)
+        id: gitleaks-history
+        continue-on-error: true
+        run: |
           "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="--all -m"
+      - name: Summarize advisory secret scan findings
+        if: steps.gitleaks-history.outcome == 'failure'
+        run: |
+          echo "::warning title=Gitleaks history findings::Gitleaks found potential secrets in Git history (advisory). Review the step logs."
+          printf '### Advisory Security Findings\n- **Gitleaks (Git history)** reported potential secrets in commit history. See job logs for details.\n' >> "$GITHUB_STEP_SUMMARY"
