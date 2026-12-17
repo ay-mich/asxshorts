@@ -1,5 +1,6 @@
 """Tests for asxshorts.models module."""
 
+import json
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -110,6 +111,33 @@ class TestShortRecord:
             report_date=date(2024, 1, 15), asx_code="CBA", percent_short="invalid"
         )
         assert record.percent_short == "invalid"
+
+    @pytest.mark.parametrize(
+        "raw_val", ["NaN", "nan", "NaN%", "inf", "-inf", "Infinity"]
+    )
+    def test_percent_short_preserves_non_finite_strings_as_str(self, raw_val):
+        """Test non-finite strings remain strings and serialize to strict JSON."""
+        record = ShortRecord(
+            report_date=date(2024, 1, 15), asx_code="CBA", percent_short=raw_val
+        )
+        assert record.percent_short == raw_val
+        assert isinstance(record.percent_short, str)
+        payload = json.dumps(record.model_dump(), allow_nan=False, default=str)
+        assert raw_val in payload
+
+    @pytest.mark.parametrize("bad_float", [float("nan"), float("inf"), float("-inf")])
+    def test_percent_short_rejects_non_finite_floats(self, bad_float):
+        """Test non-finite float values raise ValidationError."""
+        with pytest.raises(ValidationError, match="finite number"):
+            ShortRecord(
+                report_date=date(2024, 1, 15), asx_code="CBA", percent_short=bad_float
+            )
+
+        record = ShortRecord(
+            report_date=date(2024, 1, 15), asx_code="CBA", percent_short=1.5
+        )
+        with pytest.raises(ValidationError, match="finite number"):
+            record.percent_short = bad_float
 
     def test_required_fields(self):
         """Test that required fields are enforced."""
