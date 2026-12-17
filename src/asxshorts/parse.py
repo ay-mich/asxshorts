@@ -3,6 +3,7 @@
 import codecs
 import csv
 import logging
+import math
 import re
 from datetime import date
 from io import StringIO
@@ -133,12 +134,17 @@ def clean_numeric_value(value: Any) -> str:
 
 
 def coerce_to_int(value: Any) -> int | str | None:
-    """Try to convert value to int, return original if failed."""
+    """Try to convert value to int, returning original string or None if invalid."""
     if value is None or value == "":
         return None
 
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return value
+
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return int(value)
 
     if isinstance(value, str):
         cleaned = clean_numeric_value(value)
@@ -146,22 +152,27 @@ def coerce_to_int(value: Any) -> int | str | None:
             return value  # Return original for non-numeric strings like "N/A"
 
         try:
-            return int(float(cleaned))  # Handle cases like "123.0"
-        except (ValueError, TypeError):
+            parsed = float(cleaned)
+            if not math.isfinite(parsed):
+                return value
+            return int(parsed)  # Handle cases like "123.0"
+        except (ValueError, TypeError, OverflowError):
             return value  # Keep original if conversion fails
 
     return str(value)
 
 
 def coerce_to_float(value: Any) -> float | str | None:
-    """Try to convert value to float, return original if failed."""
+    """Try to convert value to finite float, returning original or None if invalid."""
     if value is None or value == "":
         return None
 
     if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
         return value
 
-    if isinstance(value, int):
+    if isinstance(value, int) and not isinstance(value, bool):
         return float(value)
 
     if isinstance(value, str):
@@ -170,9 +181,13 @@ def coerce_to_float(value: Any) -> float | str | None:
             return value  # Return original for non-numeric strings like "N/A"
 
         try:
-            return float(cleaned)
+            parsed = float(cleaned)
         except (ValueError, TypeError):
             return value  # Keep original if conversion fails
+
+        if not math.isfinite(parsed):
+            return value  # Reject NaN/Inf and preserve original token
+        return parsed
 
     return str(value)
 
@@ -320,22 +335,54 @@ def validate_records(
     valid_records = []
 
     for record in records:
-        # Skip records without essential data
-        if not record.get("asx_code"):
+        # Skip records missing an ASX code or malformed footer/disclaimer rows
+        raw_code = record.get("asx_code")
+        if not isinstance(raw_code, str):
+            logger.warning(
+                "Skipping record with missing or non-string asx_code for %s: %r",
+                report_date,
+                raw_code,
+            )
             continue
+
+        asx_code = raw_code.strip().upper()
+        if not asx_code or len(asx_code) > 10:
+            logger.warning(
+                "Skipping malformed or footer row with invalid asx_code for %s: %r",
+                report_date,
+                raw_code,
+            )
+            continue
+        record["asx_code"] = asx_code
 
         # Preserve raw row mapping for downstream ShortRecord construction
         raw = record.get("raw")
         record["raw"] = dict(raw) if isinstance(raw, dict) else {}
 
-        # Validate numeric ranges
-        if isinstance(record.get("percent_short"), (int, float)):
-            # Clamp percentage to reasonable range (0-1000%)
-            if record["percent_short"] < 0:
-                record["percent_short"] = 0
-            elif record["percent_short"] > 1000:
+        # Guard numeric fields against non-finite floats (NaN/Inf)
+        for field in NUMERIC_COLUMNS:
+            val = record.get(field)
+            if isinstance(val, float) and not math.isfinite(val):
                 logger.warning(
-                    f"Clamping high percent_short value: {record['percent_short']} for {record['asx_code']}"
+                    "Clearing non-finite %s value %r for %s on %s",
+                    field,
+                    val,
+                    asx_code,
+                    report_date,
+                )
+                record[field] = None
+
+        # Validate numeric ranges
+        percent_short = record.get("percent_short")
+        if isinstance(percent_short, (int, float)) and not isinstance(
+            percent_short, bool
+        ):
+            # Clamp percentage to reasonable range (0-1000%)
+            if percent_short < 0:
+                record["percent_short"] = 0
+            elif percent_short > 1000:
+                logger.warning(
+                    f"Clamping high percent_short value: {percent_short} for {asx_code}"
                 )
                 record["percent_short"] = 1000
 

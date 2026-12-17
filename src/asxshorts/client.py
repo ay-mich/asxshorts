@@ -221,11 +221,14 @@ class ShortsClient:
     def _parse_records(content: bytes, report_date: date) -> list[ShortRecord]:
         """Apply the same parsing and validation to cached and downloaded data."""
         records = parse_csv_content(content, report_date)
+        validated = validate_records(records, report_date)
+        if records and not validated:
+            raise ParseError(
+                "Invalid short position record: no valid records found",
+                report_date,
+            )
         try:
-            return [
-                ShortRecord(**record)
-                for record in validate_records(records, report_date)
-            ]
+            return [ShortRecord(**record) for record in validated]
         except ValidationError as exc:
             raise ParseError(
                 "Invalid short position record", report_date, str(exc)

@@ -1,7 +1,12 @@
 """Tests for asxshorts.parse module."""
 
+import json
+import logging
 from datetime import date
 
+import pytest
+
+from asxshorts.client import ShortsClient
 from asxshorts.parse import (
     clean_numeric_value,
     coerce_to_float,
@@ -131,6 +136,20 @@ class TestCoerceToInt:
         """Test coercing None returns None."""
         assert coerce_to_int(None) is None
 
+    @pytest.mark.parametrize(
+        "value", ["NaN", "nan", "inf", "-inf", "Infinity", "-Infinity", "1e500"]
+    )
+    def test_coerce_non_finite_strings(self, value):
+        """Test non-finite strings do not raise OverflowError and preserve string."""
+        result = coerce_to_int(value)
+        assert result == value
+        assert isinstance(result, str)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_coerce_non_finite_floats(self, value):
+        """Test non-finite float inputs return None safely."""
+        assert coerce_to_int(value) is None
+
 
 class TestCoerceToFloat:
     """Test float coercion functionality."""
@@ -165,6 +184,21 @@ class TestCoerceToFloat:
     def test_coerce_none(self):
         """Test coercing None returns None."""
         assert coerce_to_float(None) is None
+
+    @pytest.mark.parametrize(
+        "value",
+        ["NaN", "nan", "NaN%", "inf", "-inf", "Infinity", "-Infinity", "1e500"],
+    )
+    def test_coerce_non_finite_strings(self, value):
+        """Test non-finite strings are not coerced to non-finite floats."""
+        result = coerce_to_float(value)
+        assert result == value
+        assert isinstance(result, str)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_coerce_non_finite_floats(self, value):
+        """Test non-finite float inputs return None."""
+        assert coerce_to_float(value) is None
 
 
 class TestParseCsvContent:
@@ -519,6 +553,79 @@ class TestValidateRecords:
         assert validated[0]["raw"] == raw_row
         assert validated[1]["raw"] == {}
         assert validated[2]["raw"] == {}
+
+    def test_validate_skips_malformed_footer_rows_with_warning(self, caplog):
+        """Test blank and >10 character asx_code footer rows are skipped with warning."""
+        records = [
+            {"asx_code": "cba", "short_sold": 100},
+            {"asx_code": "   ", "short_sold": 200},
+            {"asx_code": "DISCLAIMER: DATA SUBJECT TO REVISION", "short_sold": None},
+            {"asx_code": "12345678901", "short_sold": None},
+            {"asx_code": "ABCDEFGHIJ", "short_sold": 300},
+        ]
+
+        with caplog.at_level(logging.WARNING, logger="asxshorts.parse"):
+            validated = validate_records(records, date(2024, 1, 15))
+
+        assert [r["asx_code"] for r in validated] == ["CBA", "ABCDEFGHIJ"]
+        warning_messages = [
+            rec.message for rec in caplog.records if rec.levelno == logging.WARNING
+        ]
+        assert len(warning_messages) == 3
+
+    def test_validate_clears_non_finite_float_fields(self, caplog):
+        """Test non-finite float values in numeric fields are cleared with warning."""
+        records = [
+            {
+                "asx_code": "CBA",
+                "short_sold": float("inf"),
+                "issued_shares": float("-inf"),
+                "percent_short": float("nan"),
+            }
+        ]
+
+        with caplog.at_level(logging.WARNING, logger="asxshorts.parse"):
+            validated = validate_records(records, date(2024, 1, 15))
+
+        assert len(validated) == 1
+        assert validated[0]["short_sold"] is None
+        assert validated[0]["issued_shares"] is None
+        assert validated[0]["percent_short"] is None
+        assert any("non-finite" in rec.message for rec in caplog.records)
+
+
+def test_full_report_resilient_parsing_and_strict_json(caplog):
+    """Full report parsing handles NaN/Inf cells, footer rows, and strict JSON."""
+    content = (
+        b"Product,Product Code,Reported Short Positions,"
+        b"Total Product in Issue,% Short\n"
+        b"COMMONWEALTH BANK.,CBA,1000,100000,1.0\n"
+        b"ANZ GROUP,ANZ,inf,200000,NaN\n"
+        b"WESTPAC,WBC,NaN,-inf,-inf\n"
+        b"Disclaimer: ASIC does not guarantee accuracy,"
+        b"DISCLAIMER: ASIC DOES NOT GUARANTEE ACCURACY,,,\n"
+        b"Blank footer row,   ,,,\n"
+    )
+    report_date = date(2024, 1, 15)
+
+    with caplog.at_level(logging.WARNING, logger="asxshorts.parse"):
+        records = ShortsClient._parse_records(content, report_date)
+
+    assert [r.asx_code for r in records] == ["CBA", "ANZ", "WBC"]
+    assert records[0].percent_short == 1.0
+    assert records[1].short_sold == "inf"
+    assert records[1].percent_short == "NaN"
+    assert records[2].short_sold == "NaN"
+    assert records[2].issued_shares == "-inf"
+    assert records[2].percent_short == "-inf"
+
+    serialized = json.dumps(
+        [r.model_dump() for r in records], allow_nan=False, default=str
+    )
+    parsed_json = json.loads(serialized)
+    assert len(parsed_json) == 3
+    assert parsed_json[1]["percent_short"] == "NaN"
+    assert any("footer" in rec.message for rec in caplog.records)
 
 
 def test_report_encodings():

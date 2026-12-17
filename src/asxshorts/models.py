@@ -1,5 +1,6 @@
 """Pydantic models for data validation and settings management."""
 
+import math
 import os
 import platform
 from datetime import date
@@ -56,16 +57,21 @@ class ShortRecord(BaseModel):
     def validate_percent_short(
         cls: type["ShortRecord"], v: float | str | None
     ) -> float | str | None:
-        """Validate percentage field."""
+        """Validate percentage field, rejecting non-finite floats."""
         if v is None:
             return None
         if isinstance(v, str):
-            # Try to convert to float, but keep as string if it fails
+            # Try to convert to float, but keep as string if it fails or is non-finite
             try:
                 clean_v = v.replace("%", "").replace(",", "").strip()
-                return float(clean_v)
+                parsed = float(clean_v)
             except (ValueError, AttributeError):
                 return v
+            if not math.isfinite(parsed):
+                return v
+            return parsed
+        if not math.isfinite(v):
+            raise ValueError("percent_short must be a finite number")
         return v
 
     model_config = ConfigDict(
