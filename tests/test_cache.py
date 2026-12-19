@@ -320,3 +320,23 @@ class TestCacheManager:
             # But read_cached should still return None for empty files
             cached_content = cache.read_cached(test_date)
             assert cached_content is None
+
+    def test_list_cached_dates(self):
+        """Test listing sorted cached dates ignores non-cache entries."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache = CacheManager(tmpdir)
+
+            # Non-existent dir returns empty list
+            assert cache.list_cached_dates() == []
+
+            cache.write_cached(date(2024, 1, 17), b"data17")
+            cache.write_cached(date(2024, 1, 15), b"data15")
+            cache.write_cached(date(2024, 1, 16), b"")  # empty file ignored
+            (Path(tmpdir) / "notes.csv").write_text("ignored")
+            (Path(tmpdir) / "2024-01-18.csv").mkdir()  # directory ignored
+            (Path(tmpdir) / "2024-01-19.txt").write_text("ignored")
+
+            assert cache.list_cached_dates() == [
+                date(2024, 1, 15),
+                date(2024, 1, 17),
+            ]

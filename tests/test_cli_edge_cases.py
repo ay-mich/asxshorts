@@ -132,6 +132,9 @@ def test_cache_info_command(runner):
     mock_stats.path = "/tmp/cache"
     mock_stats.count = 5
     mock_stats.size_bytes = 1024
+    mock_stats.size_human = "1.0 KB"
+    mock_stats.oldest_file = date(2024, 1, 10)
+    mock_stats.newest_file = date(2024, 1, 15)
 
     with patch("asxshorts.cli.ShortsClient") as mock_client_class:
         mock_client = Mock()
@@ -144,6 +147,9 @@ def test_cache_info_command(runner):
         assert "Cache Statistics:" in result.stdout
         assert "/tmp/cache" in result.stdout
         assert "5" in result.stdout
+        assert "1.0 KB" in result.stdout
+        assert "2024-01-10" in result.stdout
+        assert "2024-01-15" in result.stdout
 
 
 def test_clear_cache_with_confirmation(runner):
@@ -439,6 +445,9 @@ def test_cache_subcommands(runner):
     mock_stats.path = "/tmp/cache"
     mock_stats.count = 3
     mock_stats.size_bytes = 2048
+    mock_stats.size_human = "2.0 KB"
+    mock_stats.oldest_file = date(2024, 1, 1)
+    mock_stats.newest_file = date(2024, 1, 3)
 
     with patch("asxshorts.cli.ShortsClient") as mock_client_class:
         mock_client = Mock()
@@ -448,6 +457,9 @@ def test_cache_subcommands(runner):
         stats_result = runner.invoke(app, ["cache", "stats"])
         assert stats_result.exit_code == 0
         assert "Files: 3" in stats_result.stdout
+        assert "2.0 KB" in stats_result.stdout
+        assert "Oldest: 2024-01-01" in stats_result.stdout
+        assert "Newest: 2024-01-03" in stats_result.stdout
 
         clear_result = runner.invoke(app, ["cache", "clear", "--yes"])
         assert clear_result.exit_code == 0
