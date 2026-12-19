@@ -13,7 +13,7 @@ import typer
 from dateutil.parser import parse as parse_date
 
 from .client import ShortsClient
-from .errors import FetchError, NotFoundError
+from .errors import CacheError, FetchError, NotFoundError
 from .models import ClientSettings
 
 
@@ -278,9 +278,11 @@ def cache_info(
     typer.echo("Cache Statistics:")
     typer.echo(f"  Path: {stats.path}")
     typer.echo(f"  Files: {stats.count}")
-    typer.echo(
-        f"  Size: {stats.size_bytes:,} bytes ({stats.size_bytes / 1024 / 1024:.1f} MB)"
-    )
+    typer.echo(f"  Size: {stats.size_bytes:,} bytes ({stats.size_human})")
+    if stats.oldest_file is not None:
+        typer.echo(f"  Oldest: {stats.oldest_file}")
+    if stats.newest_file is not None:
+        typer.echo(f"  Newest: {stats.newest_file}")
 
 
 # Add as subcommand: cache stats
@@ -292,6 +294,41 @@ def cache_stats_cmd(
 ) -> None:
     """Show cache statistics (alias)."""
     cache_info(cache_dir=cache_dir)
+
+
+@cache_app.command(name="list")
+def cache_list_cmd(
+    cache_dir: str | None = typer.Option(
+        None, "--cache-dir", help="Custom cache directory"
+    ),
+    json_output: bool = typer.Option(
+        False, "--json", help="Output cached dates as JSON"
+    ),
+) -> None:
+    """List cached report dates."""
+    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
+    client = ShortsClient(settings=settings)
+    try:
+        dates = client.cached_dates()
+    except CacheError as e:
+        typer.echo(f"✗ Failed to list cache: {e}", err=True)
+        raise typer.Exit(1) from e
+
+    if json_output:
+        payload = {
+            "path": str(client.cache.cache_dir),
+            "count": len(dates),
+            "dates": [d.isoformat() for d in dates],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+        return
+
+    if not dates:
+        typer.echo("No cached files found")
+        return
+
+    for cached_date in dates:
+        typer.echo(cached_date.isoformat())
 
 
 @app.command()

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Forward `ClientSettings.cache_lock_timeout` to `CacheManager`, automatically recover stale lock files in `_acquire_lock`, harden `has_cached` and `cache_stats` against non-regular files and concurrent deletion races, display `size_human`/`oldest_file`/`newest_file` in `asxshorts cache stats`, and add `ShortsClient.cached_dates()` and `asxshorts cache list` (`--json`).
 - Guard CSV numeric coercion, `ShortRecord.percent_short`, and record validation against non-finite floats (`NaN`/`Inf`) and skip malformed or footer rows with invalid `asx_code` values with a warning.
 - Use Sydney's calendar date for `fetch today`, `fetch yesterday`, and ASIC publish-lag notes on all hosts.
 - Skip redundant probes when the ASIC index confirms a report is absent or provides one clear match. Keep fallback lookups for unusable indexes and failed verification.
