@@ -9,7 +9,7 @@ Resolvers include:
 import logging
 import re
 from datetime import date
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import urljoin
 
 import requests
@@ -17,6 +17,36 @@ import requests
 from .errors import NotFoundError
 
 logger = logging.getLogger(__name__)
+
+_TARGET_DATE_KEYS = ("date", "dataDate", "fileDate")
+_VERSION_KEYS = ("version", "ver")
+_FILE_KEYS = ("file", "filename", "fileName", "href", "url")
+_FILENAME_VERSION_RE = re.compile(r"-(\d+)-SSDailyAggShortPos\.csv", re.IGNORECASE)
+
+
+def _entry_version_key(entry: dict[str, Any]) -> tuple[int, int, str]:
+    """Return a sort key for ranking ASIC index entries by descending revision version."""
+    for key in _VERSION_KEYS:
+        raw_version = entry.get(key)
+        if raw_version is None or isinstance(raw_version, bool):
+            continue
+        version_text = str(raw_version).strip()
+        if not version_text:
+            continue
+        if version_text.isdigit():
+            return (2, int(version_text), version_text)
+        return (1, 0, version_text)
+
+    for key in _FILE_KEYS:
+        raw_file = entry.get(key)
+        if isinstance(raw_file, str) and raw_file.strip():
+            file_text = raw_file.strip()
+            match = _FILENAME_VERSION_RE.search(file_text)
+            if match:
+                return (2, int(match.group(1)), file_text)
+            return (0, 0, file_text)
+
+    return (0, 0, "")
 
 
 class UrlResolver(Protocol):
@@ -47,6 +77,7 @@ class AsicResolver:
         base_url: str,
         session: requests.Session,
         verify_head: bool = False,
+        timeout: float = 20.0,
     ):
         """Create a resolver using the ASIC JSON feed.
 
@@ -55,83 +86,99 @@ class AsicResolver:
             session: A configured ``requests.Session`` for HTTP calls.
             verify_head: When True, verify resolved URLs with a ``HEAD`` request
                 even for unambiguous index hits. Defaults to False.
+            timeout: HTTP request timeout in seconds for index and HEAD requests.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
         self.verify_head = verify_head
-        # Simple in-memory cache of the index JSON for the lifetime of this resolver
-        self._index_cache: list[object] | None = None
+        self.timeout = timeout
+        # Pre-indexed map from normalized date to entries sorted by descending version.
+        self._index_cache: dict[date, list[dict[str, Any]]] | None = None
+        self._can_confirm_absence = False
 
-    def url_for(self, d: date) -> str:
-        """Resolve URL for given date via ASIC JSON index."""
-        # Fetch and cache index JSON once per resolver instance
-        if self._index_cache is None:
-            try:
-                resp = self.session.get(self.base_url + self.INDEX_PATH, timeout=20)
-                resp.raise_for_status()
-                data = resp.json()
-            except Exception as e:
-                # If index fetch fails for any reason, treat as not found
-                raise NotFoundError(d) from e
+    def _load_index(self, requested_date: date) -> dict[date, list[dict[str, Any]]]:
+        """Fetch, normalize, and index the ASIC JSON feed once per instance."""
+        try:
+            resp = self.session.get(
+                self.base_url + self.INDEX_PATH, timeout=self.timeout
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as e:
+            # If index fetch fails for any reason, treat as not found
+            raise NotFoundError(requested_date) from e
 
-            # Normalize entries list from various possible JSON shapes
-            if isinstance(data, list):
-                entries: list[object] = data
-            elif isinstance(data, dict):
-                entries = data.get("data") or data.get("files") or []
-                if not isinstance(entries, list):
-                    entries = []
-            else:
-                entries = []
-            self._index_cache = entries
+        if isinstance(data, list):
+            entries: list[object] = data
+        elif isinstance(data, dict):
+            raw_entries = data.get("data") or data.get("files") or []
+            entries = raw_entries if isinstance(raw_entries, list) else []
+        else:
+            entries = []
 
-        # The JSON structure contains entries with fields including date, version and/or filename/url.
-        # We support flexible keys:
-        #   - date keys: "date", "dataDate", "fileDate"
-        #   - version keys: "version", "ver"
-        #   - filename/url keys: "file", "filename", "fileName", "href", "url"
-        target_keys = ("date", "dataDate", "fileDate")
-        version_keys = ("version", "ver")
-        file_keys = ("file", "filename", "fileName", "href", "url")
-        date_str_yyyymmdd = d.strftime("%Y%m%d")
-        candidates: list[str] = []
-        can_confirm_absence = bool(self._index_cache)
-        for entry in self._index_cache:
+        indexed: dict[date, list[dict[str, Any]]] = {}
+        can_confirm_absence = bool(entries)
+
+        for entry in entries:
             if not isinstance(entry, dict):
                 can_confirm_absence = False
                 continue
-            raw_date = next((entry[k] for k in target_keys if k in entry), None)
+            raw_date = next((entry[k] for k in _TARGET_DATE_KEYS if k in entry), None)
             try:
                 entry_date = date.fromisoformat(str(raw_date))
             except ValueError:
                 can_confirm_absence = False
                 continue
-            if entry_date != d:
-                continue
+            indexed.setdefault(entry_date, []).append(entry)
 
-            # A matching row without a usable URL, or failed verification,
-            # is different from an index that omits this date.
-            can_confirm_absence = False
-            direct_url = next((entry[k] for k in file_keys if entry.get(k)), None)
-            if isinstance(direct_url, str) and direct_url.strip():
-                try:
-                    url = urljoin(self.base_url + "/short-selling/", direct_url.strip())
-                except ValueError:
-                    continue
-            else:
-                version = next(
-                    (entry[k] for k in version_keys if entry.get(k) is not None), None
-                )
-                if not isinstance(version, (int, str)) or not str(version).strip():
-                    continue
-                fname = f"RR{date_str_yyyymmdd}-{str(version).zfill(2)}-SSDailyAggShortPos.csv"
-                url = self.base_url + self.CSV_DIR + fname
+        for date_entries in indexed.values():
+            date_entries.sort(key=_entry_version_key, reverse=True)
 
-            if url not in candidates:
+        self._can_confirm_absence = can_confirm_absence
+        self._index_cache = indexed
+        return indexed
+
+    def _entry_to_url(
+        self, entry: dict[str, Any], date_str_yyyymmdd: str
+    ) -> str | None:
+        """Convert an ASIC index entry dict into a candidate CSV URL."""
+        direct_url = next((entry[k] for k in _FILE_KEYS if entry.get(k)), None)
+        if isinstance(direct_url, str) and direct_url.strip():
+            try:
+                return urljoin(self.base_url + self.CSV_DIR, direct_url.strip())
+            except ValueError:
+                return None
+
+        version = next(
+            (entry[k] for k in _VERSION_KEYS if entry.get(k) is not None), None
+        )
+        if not isinstance(version, (int, str)) or isinstance(version, bool):
+            return None
+        version_text = str(version).strip()
+        if not version_text:
+            return None
+        fname = f"RR{date_str_yyyymmdd}-{version_text.zfill(2)}-SSDailyAggShortPos.csv"
+        return self.base_url + self.CSV_DIR + fname
+
+    def url_for(self, d: date) -> str:
+        """Resolve URL for given date via ASIC JSON index."""
+        index = self._index_cache
+        if index is None:
+            index = self._load_index(d)
+
+        date_entries = index.get(d)
+        if not date_entries:
+            if self._can_confirm_absence:
+                raise _DateAbsentFromIndex(d)
+            raise NotFoundError(d)
+
+        date_str_yyyymmdd = d.strftime("%Y%m%d")
+        candidates: list[str] = []
+        for entry in date_entries:
+            url = self._entry_to_url(entry, date_str_yyyymmdd)
+            if url is not None and url not in candidates:
                 candidates.append(url)
 
-        if can_confirm_absence:
-            raise _DateAbsentFromIndex(d)
         if not candidates:
             raise NotFoundError(d)
 
@@ -141,7 +188,7 @@ class AsicResolver:
 
         for url in candidates:
             try:
-                r = self.session.head(url, timeout=10)
+                r = self.session.head(url, timeout=self.timeout)
                 if r.status_code == 200:
                     return url
             except requests.RequestException:
@@ -154,15 +201,22 @@ class AsicResolver:
 class DefaultResolver:
     """Default URL resolver with pattern matching and HTML fallback."""
 
-    def __init__(self, base_url: str, session: requests.Session):
+    def __init__(
+        self,
+        base_url: str,
+        session: requests.Session,
+        timeout: float = 10.0,
+    ):
         """Initialize the DefaultResolver.
 
         Args:
             base_url: Base URL for the ASX website.
             session: HTTP session for making requests.
+            timeout: HTTP request timeout in seconds.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
+        self.timeout = timeout
 
         # Common ASX file patterns
         self.patterns = [
@@ -197,7 +251,7 @@ class DefaultResolver:
     def _url_exists(self, url: str) -> bool:
         """Check if URL exists with HEAD request."""
         try:
-            response = self.session.head(url, timeout=10)
+            response = self.session.head(url, timeout=self.timeout)
             return response.status_code == 200
         except requests.RequestException:
             return False
@@ -218,7 +272,7 @@ class DefaultResolver:
 
         for index_url in index_urls:
             try:
-                response = self.session.get(index_url, timeout=15)
+                response = self.session.get(index_url, timeout=self.timeout)
                 if response.status_code != 200:
                     continue
 
@@ -272,6 +326,7 @@ class CompositeResolver:
         base_url: str,
         session: requests.Session,
         verify_head: bool = False,
+        timeout: float | None = None,
     ):
         """Initialize a composite resolver that tries ASIC first then defaults.
 
@@ -279,11 +334,25 @@ class CompositeResolver:
             base_url: Base URL for the target website.
             session: HTTP session used by both underlying resolvers.
             verify_head: Passed to ``AsicResolver`` to control optional HEAD checks.
+            timeout: Optional HTTP request timeout in seconds propagated to both
+                underlying resolvers. When omitted, each resolver uses its default.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
-        self.asic = AsicResolver(self.base_url, self.session, verify_head=verify_head)
-        self.default = DefaultResolver(self.base_url, self.session)
+        self.timeout = timeout
+        asic_timeout = 20.0 if timeout is None else timeout
+        default_timeout = 10.0 if timeout is None else timeout
+        self.asic = AsicResolver(
+            self.base_url,
+            self.session,
+            verify_head=verify_head,
+            timeout=asic_timeout,
+        )
+        self.default = DefaultResolver(
+            self.base_url,
+            self.session,
+            timeout=default_timeout,
+        )
 
     def url_for(self, d: date) -> str:
         """Resolve URL by trying ASIC index first, then default heuristics.
@@ -312,6 +381,7 @@ class ConfigurableResolver:
         base_url: str,
         session: requests.Session,
         patterns: list[str] | None = None,
+        timeout: float = 10.0,
     ):
         """Initialize the ConfigurableResolver.
 
@@ -319,9 +389,11 @@ class ConfigurableResolver:
             base_url: Base URL for the ASX website.
             session: HTTP session for making requests.
             patterns: Custom URL patterns to try. If None, uses default patterns.
+            timeout: HTTP request timeout in seconds.
         """
         self.base_url = base_url.rstrip("/")
         self.session = session
+        self.timeout = timeout
         self.patterns = patterns or [
             "/data/short-selling/{date}.csv",
             "/short-selling/{date}.csv",
@@ -339,7 +411,7 @@ class ConfigurableResolver:
             for date_format in date_formats:
                 url = self.base_url + pattern.format(date=date_format)
                 try:
-                    response = self.session.head(url, timeout=10)
+                    response = self.session.head(url, timeout=self.timeout)
                     if response.status_code == 200:
                         return url
                 except requests.RequestException:
