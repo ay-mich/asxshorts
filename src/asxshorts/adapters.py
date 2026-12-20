@@ -13,10 +13,12 @@ Design Principles:
 - Performance: efficient conversion for each library's strengths
 """
 
+import math
 from datetime import date
 from typing import Any
 
 from .client import ShortsClient
+from .parse import clean_numeric_value
 
 # Optional dependencies are required only when their adapters are used.
 try:
@@ -30,25 +32,90 @@ except Exception:  # pragma: no cover - environment without polars
     pl = None  # type: ignore[assignment]
 
 
+CANONICAL_COLUMNS = (
+    "report_date",
+    "asx_code",
+    "company_name",
+    "short_sold",
+    "issued_shares",
+    "percent_short",
+)
 DATE_COLUMNS = ("date", "report_date")
+STRING_COLUMNS = ("product", "asx_code", "company_name")
 INTEGER_COLUMNS = ("short_qty", "total_qty", "short_sold", "issued_shares")
 FLOAT_COLUMNS = ("short_pct", "percent_short")
 NUMERIC_COLUMNS = (*INTEGER_COLUMNS, *FLOAT_COLUMNS)
 
+_NULL_NUMERIC_TOKENS = frozenset(
+    {
+        "",
+        "-",
+        "--",
+        "—",
+        "n/a",
+        "na",
+        "n.a.",
+        "null",
+        "none",
+        "nil",
+        "nan",
+        "inf",
+        "+inf",
+        "-inf",
+        "infinity",
+        "+infinity",
+        "-infinity",
+    }
+)
 
-def _clean_numeric_value(value: Any) -> Any:
+
+def _clean_numeric_value(value: Any, *, integer: bool = False) -> int | float | None:
     """Clean numeric values consistently across adapters.
 
-    Converts problematic values like "-" to None for consistent handling.
-    This is the single source of truth for data cleaning logic.
+    Converts sentinel strings (such as "-", "", "N/A", "NA") and non-finite
+    floats to ``None`` and normalizes formatted numbers so DataFrame schema
+    inference stays uniform across rows.
     """
-    if value == "-" or value == "" or value is None:
+    if value is None or isinstance(value, bool):
         return None
-    return value
+    if isinstance(value, int):
+        return value if integer else float(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return int(value) if integer else value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.lower() in _NULL_NUMERIC_TOKENS:
+            return None
+        cleaned = clean_numeric_value(stripped)
+        if not cleaned or cleaned.lower() in _NULL_NUMERIC_TOKENS:
+            return None
+        if integer:
+            try:
+                return int(cleaned)
+            except ValueError:
+                pass
+        try:
+            parsed = float(cleaned)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if not math.isfinite(parsed):
+            return None
+        return int(parsed) if integer else parsed
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return int(parsed) if integer else parsed
 
 
 def _prepare_records_for_conversion(
     records: list[dict[str, Any]],
+    *,
+    include_raw: bool = False,
 ) -> list[dict[str, Any]]:
     """Prepare records for DataFrame conversion with consistent cleaning.
 
@@ -61,13 +128,34 @@ def _prepare_records_for_conversion(
     for record in records:
         cleaned_record = {}
         for key, value in record.items():
-            if key in NUMERIC_COLUMNS:
-                cleaned_record[key] = _clean_numeric_value(value)
+            if not include_raw and key == "raw":
+                continue
+            if key in INTEGER_COLUMNS:
+                cleaned_record[key] = _clean_numeric_value(value, integer=True)
+            elif key in FLOAT_COLUMNS:
+                cleaned_record[key] = _clean_numeric_value(value, integer=False)
             else:
                 cleaned_record[key] = value
         cleaned_records.append(cleaned_record)
 
     return cleaned_records
+
+
+def _apply_pandas_dtypes(df: "pd.DataFrame") -> "pd.DataFrame":
+    """Apply consistent pandas column dtypes for empty and non-empty frames."""
+    for col in DATE_COLUMNS:
+        if col in df.columns:
+            df[col] = pd.to_datetime(df[col], errors="coerce")
+    for col in STRING_COLUMNS:
+        if col in df.columns:
+            df[col] = df[col].astype("string")
+    for col in INTEGER_COLUMNS:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").astype("Int64")
+    for col in FLOAT_COLUMNS:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+    return df
 
 
 class PandasAdapter:
@@ -83,22 +171,30 @@ class PandasAdapter:
             )
         self.pd = pd  # type: ignore[assignment]
 
-    def fetch_day_df(self, d: date, *, force: bool = False) -> "pd.DataFrame":
+    def fetch_day_df(
+        self, d: date, *, force: bool = False, include_raw: bool = False
+    ) -> "pd.DataFrame":
         """Fetch data for a single date as pandas DataFrame.
 
         Args:
             d: Target date
             force: Bypass cache if True
+            include_raw: Include the raw CSV row dictionary column if True
 
         Returns:
             pandas DataFrame with short selling data
         """
         result = self.client.fetch_day(d, force=force)
         records_dict = [record.model_dump() for record in result.records]
-        return self._records_to_dataframe(records_dict)
+        return self._records_to_dataframe(records_dict, include_raw=include_raw)
 
     def fetch_range_df(
-        self, start: date, end: date, *, force: bool = False
+        self,
+        start: date,
+        end: date,
+        *,
+        force: bool = False,
+        include_raw: bool = False,
     ) -> "pd.DataFrame":
         """Fetch data for a date range as pandas DataFrame.
 
@@ -106,6 +202,7 @@ class PandasAdapter:
             start: Start date (inclusive)
             end: End date (inclusive)
             force: Bypass cache if True
+            include_raw: Include the raw CSV row dictionary column if True
 
         Returns:
             pandas DataFrame with short selling data
@@ -114,11 +211,13 @@ class PandasAdapter:
         all_records = []
         for fetch_result in result.results.values():
             all_records.extend([record.model_dump() for record in fetch_result.records])
-        return self._records_to_dataframe(all_records)
+        return self._records_to_dataframe(all_records, include_raw=include_raw)
 
-    def _records_to_dataframe(self, records: list[dict[str, Any]]) -> "pd.DataFrame":
+    def _records_to_dataframe(
+        self, records: list[dict[str, Any]], include_raw: bool = False
+    ) -> "pd.DataFrame":
         """Convert records using the shared conversion helper."""
-        return to_pandas(records)
+        return to_pandas(records, include_raw=include_raw)
 
 
 class PolarsAdapter:
@@ -134,22 +233,30 @@ class PolarsAdapter:
             )
         self.pl = pl  # type: ignore[assignment]
 
-    def fetch_day_df(self, d: date, *, force: bool = False) -> "pl.DataFrame":
+    def fetch_day_df(
+        self, d: date, *, force: bool = False, include_raw: bool = False
+    ) -> "pl.DataFrame":
         """Fetch data for a single date as polars DataFrame.
 
         Args:
             d: Target date
             force: Bypass cache if True
+            include_raw: Include the raw CSV row dictionary column if True
 
         Returns:
             polars DataFrame with short selling data
         """
         result = self.client.fetch_day(d, force=force)
         records_dict = [record.model_dump() for record in result.records]
-        return self._records_to_dataframe(records_dict)
+        return self._records_to_dataframe(records_dict, include_raw=include_raw)
 
     def fetch_range_df(
-        self, start: date, end: date, *, force: bool = False
+        self,
+        start: date,
+        end: date,
+        *,
+        force: bool = False,
+        include_raw: bool = False,
     ) -> "pl.DataFrame":
         """Fetch data for a date range as polars DataFrame.
 
@@ -157,6 +264,7 @@ class PolarsAdapter:
             start: Start date (inclusive)
             end: End date (inclusive)
             force: Bypass cache if True
+            include_raw: Include the raw CSV row dictionary column if True
 
         Returns:
             polars DataFrame with short selling data
@@ -165,11 +273,13 @@ class PolarsAdapter:
         all_records = []
         for fetch_result in result.results.values():
             all_records.extend([record.model_dump() for record in fetch_result.records])
-        return self._records_to_dataframe(all_records)
+        return self._records_to_dataframe(all_records, include_raw=include_raw)
 
-    def _records_to_dataframe(self, records: list[dict[str, Any]]) -> "pl.DataFrame":
+    def _records_to_dataframe(
+        self, records: list[dict[str, Any]], include_raw: bool = False
+    ) -> "pl.DataFrame":
         """Convert records using the shared conversion helper."""
-        return to_polars(records)
+        return to_polars(records, include_raw=include_raw)
 
 
 def _normalize_records(data: list[Any]) -> list[dict[str, Any]]:
@@ -179,11 +289,19 @@ def _normalize_records(data: list[Any]) -> list[dict[str, Any]]:
 
 def to_pandas(
     data: list[dict[str, Any]] | list[Any],
+    include_raw: bool = False,
 ) -> "pd.DataFrame":
     """Convert a list of records to a pandas DataFrame.
 
     Accepts a list of ShortRecord models or dicts (e.g., via model_dump()).
     Requires pandas to be installed. This helper has no network or client side-effects.
+
+    Args:
+        data: List of ShortRecord models or record dictionaries.
+        include_raw: Include the ``raw`` column when True (excluded by default).
+
+    Returns:
+        pandas DataFrame with canonical ShortRecord columns and dtypes.
     """
     if pd is None:
         raise ImportError(
@@ -192,30 +310,35 @@ def to_pandas(
 
     normalized = _normalize_records(data)
 
-    # Use the same logic as PandasAdapter
     if not normalized:
-        return pd.DataFrame(
-            columns=["date", "product", "short_qty", "total_qty", "short_pct"]
-        )  # type: ignore[return-value]
+        columns = (
+            [*CANONICAL_COLUMNS, "raw"] if include_raw else list(CANONICAL_COLUMNS)
+        )
+        df = pd.DataFrame(columns=columns)
+        return _apply_pandas_dtypes(df)
 
-    # Apply consistent data cleaning
-    cleaned_records = _prepare_records_for_conversion(normalized)
+    cleaned_records = _prepare_records_for_conversion(
+        normalized, include_raw=include_raw
+    )
     df = pd.DataFrame(cleaned_records)
-
-    for col in DATE_COLUMNS:
-        if col in df.columns:
-            df[col] = pd.to_datetime(df[col], errors="coerce")
-    for col in NUMERIC_COLUMNS:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    return df  # type: ignore[return-value]
+    return _apply_pandas_dtypes(df)
 
 
-def to_polars(data: list[dict[str, Any]] | list[Any]) -> "pl.DataFrame":
+def to_polars(
+    data: list[dict[str, Any]] | list[Any],
+    include_raw: bool = False,
+) -> "pl.DataFrame":
     """Convert a list of records to a polars DataFrame.
 
     Accepts a list of ShortRecord models or dicts (e.g., via model_dump()).
     Requires polars to be installed. This helper has no network or client side-effects.
+
+    Args:
+        data: List of ShortRecord models or record dictionaries.
+        include_raw: Include the ``raw`` column when True (excluded by default).
+
+    Returns:
+        polars DataFrame with canonical ShortRecord columns and dtypes.
     """
     if pl is None:
         raise ImportError(
@@ -224,27 +347,36 @@ def to_polars(data: list[dict[str, Any]] | list[Any]) -> "pl.DataFrame":
 
     normalized = _normalize_records(data)
 
-    # Use the same logic as PolarsAdapter
     if not normalized:
-        return pl.DataFrame(
-            schema={
-                "date": pl.Date,
-                "product": pl.Utf8,
-                "short_qty": pl.Int64,
-                "total_qty": pl.Int64,
-                "short_pct": pl.Float64,
-            }
-        )
+        schema: dict[str, Any] = {
+            "report_date": pl.Date,
+            "asx_code": pl.Utf8,
+            "company_name": pl.Utf8,
+            "short_sold": pl.Int64,
+            "issued_shares": pl.Int64,
+            "percent_short": pl.Float64,
+        }
+        if include_raw:
+            schema["raw"] = pl.Object
+        return pl.DataFrame(schema=schema)
 
-    # Apply consistent data cleaning
-    cleaned_records = _prepare_records_for_conversion(normalized)
+    cleaned_records = _prepare_records_for_conversion(
+        normalized, include_raw=include_raw
+    )
     df = pl.DataFrame(cleaned_records)
 
     exprs: list[pl.Expr] = []
     for col in DATE_COLUMNS:
         if col in df.columns and df.schema[col] != pl.Date:
-            exprs.append(pl.col(col).str.to_date())
-    for columns, dtype in ((INTEGER_COLUMNS, pl.Int64), (FLOAT_COLUMNS, pl.Float64)):
+            if df.schema[col] == pl.Null:
+                exprs.append(pl.col(col).cast(pl.Date, strict=False))
+            else:
+                exprs.append(pl.col(col).str.to_date(strict=False))
+    for columns, dtype in (
+        (STRING_COLUMNS, pl.Utf8),
+        (INTEGER_COLUMNS, pl.Int64),
+        (FLOAT_COLUMNS, pl.Float64),
+    ):
         for col in columns:
             if col in df.columns:
                 exprs.append(pl.col(col).cast(dtype, strict=False))

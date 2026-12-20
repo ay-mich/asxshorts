@@ -8,6 +8,8 @@ import pytest
 from asxshorts.adapters import (
     PandasAdapter,
     PolarsAdapter,
+    _clean_numeric_value,
+    _prepare_records_for_conversion,
     create_pandas_adapter,
     create_polars_adapter,
 )
@@ -232,15 +234,66 @@ class TestPandasAdapter:
         """Test _records_to_dataframe with empty records."""
         mock_pd = Mock()
         mock_df = Mock()
+        mock_df.columns = [
+            "report_date",
+            "asx_code",
+            "company_name",
+            "short_sold",
+            "issued_shares",
+            "percent_short",
+        ]
+        mock_df.__getitem__ = Mock(return_value=Mock())
+        mock_df.__setitem__ = Mock()
         mock_pd.DataFrame.return_value = mock_df
 
         with patch("asxshorts.adapters.pd", mock_pd):
             adapter = PandasAdapter(self.mock_client)
             result = adapter._records_to_dataframe([])
 
-            # Should create DataFrame with expected columns for empty case
+            # Should create DataFrame with canonical ShortRecord columns
             mock_pd.DataFrame.assert_called_once_with(
-                columns=["date", "product", "short_qty", "total_qty", "short_pct"]
+                columns=[
+                    "report_date",
+                    "asx_code",
+                    "company_name",
+                    "short_sold",
+                    "issued_shares",
+                    "percent_short",
+                ]
+            )
+            assert result == mock_df
+
+    def test_records_to_dataframe_empty_include_raw(self):
+        """Test _records_to_dataframe with empty records and include_raw=True."""
+        mock_pd = Mock()
+        mock_df = Mock()
+        mock_df.columns = [
+            "report_date",
+            "asx_code",
+            "company_name",
+            "short_sold",
+            "issued_shares",
+            "percent_short",
+            "raw",
+        ]
+        mock_df.__getitem__ = Mock(return_value=Mock())
+        mock_df.__setitem__ = Mock()
+        mock_pd.DataFrame.return_value = mock_df
+
+        with patch("asxshorts.adapters.pd", mock_pd):
+            adapter = PandasAdapter(self.mock_client)
+            result = adapter._records_to_dataframe([], include_raw=True)
+
+            mock_pd.DataFrame.assert_called_once_with(
+                columns=[
+                    "report_date",
+                    "asx_code",
+                    "company_name",
+                    "short_sold",
+                    "issued_shares",
+                    "percent_short",
+                    "raw",
+                ]
             )
             assert result == mock_df
 
@@ -264,11 +317,22 @@ class TestPandasAdapter:
         with patch("asxshorts.adapters.pd", mock_pd):
             adapter = PandasAdapter(self.mock_client)
             records_dict = [record.model_dump() for record in self.sample_records]
+            expected_without_raw = [
+                {k: v for k, v in record.items() if k != "raw"}
+                for record in records_dict
+            ]
             result = adapter._records_to_dataframe(records_dict)
 
-            # Verify DataFrame creation with record data
-            mock_pd.DataFrame.assert_called_once_with(records_dict)
+            # Verify DataFrame creation excludes raw by default
+            mock_pd.DataFrame.assert_called_once_with(expected_without_raw)
             assert result == mock_df
+
+            mock_pd.DataFrame.reset_mock()
+            result_with_raw = adapter._records_to_dataframe(
+                records_dict, include_raw=True
+            )
+            mock_pd.DataFrame.assert_called_once_with(records_dict)
+            assert result_with_raw == mock_df
 
 
 class TestPolarsAdapter:
@@ -493,21 +557,30 @@ class TestPolarsAdapter:
         mock_pl.Utf8 = "Utf8"
         mock_pl.Int64 = "Int64"
         mock_pl.Float64 = "Float64"
+        mock_pl.Object = "Object"
 
         with patch("asxshorts.adapters.pl", mock_pl):
             adapter = PolarsAdapter(self.mock_client)
             result = adapter._records_to_dataframe([])
 
-            # Should create DataFrame with expected schema for empty case
+            # Should create DataFrame with canonical ShortRecord schema
             expected_schema = {
-                "date": "Date",
-                "product": "Utf8",
-                "short_qty": "Int64",
-                "total_qty": "Int64",
-                "short_pct": "Float64",
+                "report_date": "Date",
+                "asx_code": "Utf8",
+                "company_name": "Utf8",
+                "short_sold": "Int64",
+                "issued_shares": "Int64",
+                "percent_short": "Float64",
             }
             mock_pl.DataFrame.assert_called_once_with(schema=expected_schema)
             assert result == mock_df
+
+            mock_pl.DataFrame.reset_mock()
+            result_with_raw = adapter._records_to_dataframe([], include_raw=True)
+            mock_pl.DataFrame.assert_called_once_with(
+                schema={**expected_schema, "raw": "Object"}
+            )
+            assert result_with_raw == mock_df
 
     def test_records_to_dataframe_with_data(self):
         """Test _records_to_dataframe with actual records."""
@@ -545,11 +618,22 @@ class TestPolarsAdapter:
         with patch("asxshorts.adapters.pl", mock_pl):
             adapter = PolarsAdapter(self.mock_client)
             records_dict = [record.model_dump() for record in self.sample_records]
+            expected_without_raw = [
+                {k: v for k, v in record.items() if k != "raw"}
+                for record in records_dict
+            ]
             result = adapter._records_to_dataframe(records_dict)
 
-            # Verify DataFrame creation with record data
-            mock_pl.DataFrame.assert_called_once_with(records_dict)
+            # Verify DataFrame creation excludes raw by default
+            mock_pl.DataFrame.assert_called_once_with(expected_without_raw)
             assert result == mock_df_with_columns
+
+            mock_pl.DataFrame.reset_mock()
+            result_with_raw = adapter._records_to_dataframe(
+                records_dict, include_raw=True
+            )
+            mock_pl.DataFrame.assert_called_once_with(records_dict)
+            assert result_with_raw == mock_df_with_columns
 
 
 class TestAdapterFactoryFunctions:
@@ -739,3 +823,49 @@ class TestAdapterIntegration:
             mock_pl.DataFrame.assert_called_once()
 
             assert result == mock_df_with_columns
+
+
+class TestNumericCleaningHelpers:
+    """Tests for adapter numeric cleaning and record preparation helpers."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [None, "", "  ", "-", "--", "N/A", "NA", "n/a", "na", "null", "None", "NaN"],
+    )
+    def test_clean_numeric_value_sentinels_become_none(self, value):
+        assert _clean_numeric_value(value, integer=True) is None
+        assert _clean_numeric_value(value, integer=False) is None
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_clean_numeric_value_non_finite_becomes_none(self, value):
+        assert _clean_numeric_value(value, integer=True) is None
+        assert _clean_numeric_value(value, integer=False) is None
+
+    def test_clean_numeric_value_formats_and_types(self):
+        assert _clean_numeric_value("1,234", integer=True) == 1234
+        assert isinstance(_clean_numeric_value(12, integer=True), int)
+        assert isinstance(_clean_numeric_value(12, integer=False), float)
+        assert _clean_numeric_value("12.5%", integer=False) == 12.5
+        assert _clean_numeric_value("A$100", integer=True) == 100
+        assert _clean_numeric_value(True, integer=True) is None
+        assert _clean_numeric_value("invalid", integer=True) is None
+
+    def test_prepare_records_include_raw_flag(self):
+        records = [
+            {
+                "report_date": date(2024, 1, 15),
+                "asx_code": "ABC",
+                "short_sold": "1,000",
+                "issued_shares": "N/A",
+                "percent_short": "12.5%",
+                "raw": {"PRODUCT": "ABC"},
+            }
+        ]
+        without_raw = _prepare_records_for_conversion(records)
+        assert "raw" not in without_raw[0]
+        assert without_raw[0]["short_sold"] == 1000
+        assert without_raw[0]["issued_shares"] is None
+        assert without_raw[0]["percent_short"] == 12.5
+
+        with_raw = _prepare_records_for_conversion(records, include_raw=True)
+        assert with_raw[0]["raw"] == {"PRODUCT": "ABC"}
