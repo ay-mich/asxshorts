@@ -3,6 +3,7 @@
 import contextlib
 import logging
 import os
+import stat
 import tempfile
 import time
 from datetime import date
@@ -17,15 +18,36 @@ logger = logging.getLogger(__name__)
 class CacheManager:
     """Manages local file cache with atomic operations and file locking."""
 
-    def __init__(self, cache_dir: str):
+    def __init__(
+        self,
+        cache_dir: str,
+        lock_timeout: float = 30.0,
+        stale_lock_seconds: float = 3600.0,
+    ):
         """Initialize the CacheManager.
 
         Args:
             cache_dir: Directory path for storing cache files.
+            lock_timeout: Maximum seconds to wait when acquiring a cache lock.
+            stale_lock_seconds: Age in seconds after which a lock file is considered stale.
         """
         self.cache_dir = Path(cache_dir).expanduser().resolve()
         self.locks_dir = self.cache_dir / ".locks"
+        self.lock_timeout = lock_timeout
+        self.stale_lock_seconds = stale_lock_seconds
         # Lazy-create directories on first write/lock to avoid empty dirs
+
+    @staticmethod
+    def _parse_cache_date(path: Path) -> date | None:
+        """Parse a YYYY-MM-DD date from a cache file path, or return None."""
+        parts = path.stem.split("-")
+        if len(parts) != 3:
+            return None
+        try:
+            year, month, day = parts
+            return date(int(year), int(month), int(day))
+        except (ValueError, TypeError):
+            return None
 
     def _get_cache_path(self, d: date) -> Path:
         """Get cache file path for a given date."""
@@ -37,17 +59,65 @@ class CacheManager:
         filename = f"{d.strftime('%Y-%m-%d')}.csv.lock"
         return self.locks_dir / filename
 
-    def _acquire_lock(self, d: date, timeout: float = 30.0) -> bool:
-        """Acquire file lock for atomic operations."""
+    def _try_recover_stale_lock(self, lock_path: Path, stale_after: float) -> bool:
+        """Remove a lock file if it is missing or older than stale_after seconds.
+
+        Args:
+            lock_path: Path to the lock file.
+            stale_after: Age threshold in seconds for stale locks.
+
+        Returns:
+            True if the lock is now gone and acquisition should be retried immediately.
+        """
+        try:
+            lock_stat = lock_path.stat()
+        except FileNotFoundError:
+            return True
+        except OSError as e:
+            logger.warning(f"Failed to stat lock file {lock_path}: {e}")
+            return False
+
+        if time.time() - lock_stat.st_mtime <= stale_after:
+            return False
+
+        try:
+            lock_path.unlink(missing_ok=True)
+            logger.warning(f"Removed stale lock: {lock_path}")
+            return True
+        except OSError as e:
+            logger.warning(f"Failed to remove stale lock {lock_path}: {e}")
+            return False
+
+    def _acquire_lock(
+        self,
+        d: date,
+        timeout: float | None = None,
+        stale_after: float | None = None,
+    ) -> bool:
+        """Acquire file lock for atomic operations.
+
+        Args:
+            d: Cache date to lock.
+            timeout: Maximum seconds to wait; defaults to ``self.lock_timeout``.
+            stale_after: Age in seconds after which an existing lock is recovered;
+                defaults to ``self.stale_lock_seconds``.
+
+        Returns:
+            True if the lock was acquired, False on timeout.
+        """
         # Ensure lock directory exists lazily
         try:
             self.locks_dir.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             logger.warning(f"Failed to create locks directory: {e}")
         lock_path = self._get_lock_path(d)
-        start_time = time.time()
+        effective_timeout = self.lock_timeout if timeout is None else timeout
+        effective_stale = (
+            self.stale_lock_seconds if stale_after is None else stale_after
+        )
+        deadline = time.time() + effective_timeout
 
-        while time.time() - start_time < timeout:
+        while True:
             try:
                 # Try to create lock file exclusively
                 with lock_path.open("x") as f:
@@ -55,10 +125,14 @@ class CacheManager:
                 logger.debug(f"Acquired lock for {d}")
                 return True
             except FileExistsError:
-                # Lock exists, wait a bit
-                time.sleep(0.1)
+                if self._try_recover_stale_lock(lock_path, effective_stale):
+                    continue
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.1, remaining))
 
-        logger.warning(f"Failed to acquire lock for {d} within {timeout}s")
+        logger.warning(f"Failed to acquire lock for {d} within {effective_timeout}s")
         return False
 
     def _release_lock(self, d: date) -> None:
@@ -73,7 +147,11 @@ class CacheManager:
     def has_cached(self, d: date) -> bool:
         """Check if data for date is cached."""
         cache_path = self._get_cache_path(d)
-        return cache_path.exists() and cache_path.stat().st_size > 0
+        try:
+            file_stat = cache_path.stat()
+        except OSError:
+            return False
+        return stat.S_ISREG(file_stat.st_mode) and file_stat.st_size > 0
 
     def read_cached(self, d: date) -> bytes | None:
         """Read cached data for date."""
@@ -99,7 +177,7 @@ class CacheManager:
             raise CacheError(
                 f"Failed to create cache directory: {e}", str(self.cache_dir)
             ) from e
-        if not self._acquire_lock(d):
+        if not self._acquire_lock(d, timeout=self.lock_timeout):
             raise CacheError(f"Failed to acquire lock for caching {d}")
 
         tmp_path: Path | None = None
@@ -137,6 +215,26 @@ class CacheManager:
         except OSError as e:
             raise CacheError(f"Failed to clear cache: {e}") from e
 
+    def list_cached_dates(self) -> list[date]:
+        """Return sorted dates that have non-empty cached files."""
+        try:
+            if not self.cache_dir.exists():
+                return []
+            dates: list[date] = []
+            for entry in self.cache_dir.glob("*.csv"):
+                try:
+                    file_stat = entry.stat()
+                except FileNotFoundError:
+                    continue
+                if not (stat.S_ISREG(file_stat.st_mode) and file_stat.st_size > 0):
+                    continue
+                parsed = self._parse_cache_date(entry)
+                if parsed is not None:
+                    dates.append(parsed)
+            return sorted(dates)
+        except OSError as e:
+            raise CacheError(f"Failed to list cached dates: {e}") from e
+
     def cache_stats(self) -> dict[str, Any]:
         """Get cache statistics."""
         try:
@@ -148,29 +246,31 @@ class CacheManager:
                     "oldest_file": None,
                     "newest_file": None,
                 }
-            csv_files = list(self.cache_dir.glob("*.csv"))
-            total_size = sum(f.stat().st_size for f in csv_files if f.is_file())
-            # Derive oldest/newest from filenames if possible (YYYY-MM-DD.csv)
-            oldest_date = None
-            newest_date = None
-            for f in csv_files:
+            file_count = 0
+            total_size = 0
+            oldest_date: date | None = None
+            newest_date: date | None = None
+
+            for entry in self.cache_dir.glob("*.csv"):
                 try:
-                    name = f.stem  # 'YYYY-MM-DD'
-                    year, month, day = name.split("-")
-                    d = date(int(year), int(month), int(day))
+                    file_stat = entry.stat()
+                except FileNotFoundError:
+                    # Skip entries removed concurrently after directory listing.
+                    continue
+                if not stat.S_ISREG(file_stat.st_mode):
+                    continue
+                file_count += 1
+                total_size += file_stat.st_size
+
+                d = self._parse_cache_date(entry)
+                if d is not None:
                     if oldest_date is None or d < oldest_date:
                         oldest_date = d
                     if newest_date is None or d > newest_date:
                         newest_date = d
-                except (ValueError, TypeError, IndexError):
-                    # Ignore files that don't match expected pattern
-                    # ValueError: invalid date values or int() conversion
-                    # TypeError: unexpected type for int() conversion
-                    # IndexError: not enough parts when splitting filename
-                    continue
 
             return {
-                "count": len(csv_files),
+                "count": file_count,
                 "size_bytes": total_size,
                 "path": str(self.cache_dir),
                 "oldest_file": oldest_date,

@@ -84,7 +84,10 @@ class ShortsClient:
             self.settings = settings
 
         # Initialize components
-        self.cache = CacheManager(self.settings.cache_dir)
+        self.cache = CacheManager(
+            self.settings.cache_dir,
+            lock_timeout=self.settings.cache_lock_timeout,
+        )
         self._adapter_retries_enabled = (
             session is None and self.settings.http_adapter_retries
         )
@@ -371,6 +374,14 @@ class ShortsClient:
         """Clear all cached files."""
         logger.info("Clearing cache")
         self.cache.clear_cache()
+
+    def cached_dates(self) -> list[date]:
+        """Return sorted dates currently available in the local cache.
+
+        Returns:
+            Sorted list of cached report dates.
+        """
+        return self.cache.list_cached_dates()
 
     def cache_stats(self) -> CacheStats:
         """Get cache statistics.

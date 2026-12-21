@@ -8,8 +8,8 @@ from unittest.mock import Mock, patch
 from typer.testing import CliRunner
 
 from asxshorts.cli import app, setup_logging
-from asxshorts.errors import NotFoundError
-from asxshorts.models import FetchResult, RangeResult, ShortRecord
+from asxshorts.errors import CacheError, NotFoundError
+from asxshorts.models import CacheStats, FetchResult, RangeResult, ShortRecord
 
 
 class TestSetupLogging:
@@ -208,11 +208,13 @@ class TestCacheCommands:
     def test_cache_info(self, mock_client_class):
         """Test cache info command."""
         mock_client = Mock()
-        mock_stats = Mock()
-        mock_stats.path = "/test/cache"
-        mock_stats.count = 5
-        mock_stats.size_bytes = 1024
-        mock_client.cache_stats.return_value = mock_stats
+        mock_client.cache_stats.return_value = CacheStats(
+            count=5,
+            size_bytes=1024,
+            path="/test/cache",
+            oldest_file=date(2024, 1, 10),
+            newest_file=date(2024, 1, 15),
+        )
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["cache-info"])
@@ -220,6 +222,68 @@ class TestCacheCommands:
         assert result.exit_code == 0
         assert "5" in result.stdout
         assert "1,024" in result.stdout  # Note the comma formatting
+        assert "1.0 KB" in result.stdout
+        assert "Oldest: 2024-01-10" in result.stdout
+        assert "Newest: 2024-01-15" in result.stdout
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_cache_stats_empty(self, mock_client_class):
+        """Test cache stats omits oldest/newest when cache is empty."""
+        mock_client = Mock()
+        mock_client.cache_stats.return_value = CacheStats(
+            count=0,
+            size_bytes=0,
+            path="/test/cache",
+            oldest_file=None,
+            newest_file=None,
+        )
+        mock_client_class.return_value = mock_client
+
+        result = self.runner.invoke(app, ["cache", "stats"])
+
+        assert result.exit_code == 0
+        assert "0 B" in result.stdout
+        assert "Oldest:" not in result.stdout
+        assert "Newest:" not in result.stdout
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_cache_list_plain_and_json(self, mock_client_class):
+        """Test cache list command in plain text and JSON modes."""
+        mock_client = Mock()
+        mock_client.cache.cache_dir = "/test/cache"
+        mock_client.cached_dates.return_value = [
+            date(2024, 1, 10),
+            date(2024, 1, 15),
+        ]
+        mock_client_class.return_value = mock_client
+
+        result = self.runner.invoke(app, ["cache", "list"])
+        assert result.exit_code == 0
+        assert result.stdout.strip().splitlines() == ["2024-01-10", "2024-01-15"]
+
+        json_result = self.runner.invoke(app, ["cache", "list", "--json"])
+        assert json_result.exit_code == 0
+        payload = json.loads(json_result.stdout)
+        assert payload == {
+            "path": "/test/cache",
+            "count": 2,
+            "dates": ["2024-01-10", "2024-01-15"],
+        }
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_cache_list_empty_and_error(self, mock_client_class):
+        """Test cache list command when empty or on CacheError."""
+        mock_client = Mock()
+        mock_client.cached_dates.return_value = []
+        mock_client_class.return_value = mock_client
+
+        empty_result = self.runner.invoke(app, ["cache", "list"])
+        assert empty_result.exit_code == 0
+        assert "No cached files found" in empty_result.stdout
+
+        mock_client.cached_dates.side_effect = CacheError("disk error")
+        err_result = self.runner.invoke(app, ["cache", "list"])
+        assert err_result.exit_code == 1
 
     @patch("asxshorts.cli.ShortsClient")
     def test_clear_cache(self, mock_client_class):

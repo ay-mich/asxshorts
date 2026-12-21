@@ -35,14 +35,35 @@ def mock_cache():
 
 def test_client_init_with_settings():
     """Test client initialization with provided settings."""
-    settings = ClientSettings(cache_dir="/custom/cache")
+    settings = ClientSettings(cache_dir="/custom/cache", cache_lock_timeout=5.5)
 
     with patch("asxshorts.client.CacheManager") as mock_cache_class:
         with patch("asxshorts.client.DefaultResolver") as mock_resolver_class:
             client = ShortsClient(settings=settings)
 
             assert client.settings == settings
-            mock_cache_class.assert_called_once_with("/custom/cache")
+            mock_cache_class.assert_called_once_with("/custom/cache", lock_timeout=5.5)
+
+
+def test_client_cache_lock_timeout_and_cached_dates(tmp_path):
+    """ShortsClient propagates cache_lock_timeout and exposes cached_dates()."""
+    from asxshorts.errors import CacheError
+
+    client = ShortsClient(cache_dir=str(tmp_path), cache_lock_timeout=0.05)
+    assert client.cache.lock_timeout == 0.05
+
+    d1 = date(2024, 1, 15)
+    d2 = date(2024, 1, 16)
+    client.cache.write_cached(d2, b"b")
+    client.cache.write_cached(d1, b"a")
+    assert client.cached_dates() == [d1, d2]
+
+    lock_path = client.cache._get_lock_path(d1)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("99999")
+    with pytest.raises(CacheError, match="Failed to acquire lock"):
+        client.cache.write_cached(d1, b"updated")
+    lock_path.unlink(missing_ok=True)
 
 
 def test_client_init_with_kwargs():

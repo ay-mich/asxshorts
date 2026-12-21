@@ -353,3 +353,78 @@ def test_failed_write_preserves_cache_and_removes_temporary_file(cache_manager):
     assert cache_manager.read_cached(report_date) == b"previous data"
     assert not temporary_path.exists()
     assert not cache_manager._get_lock_path(report_date).exists()
+
+
+def test_write_cached_respects_lock_timeout(temp_cache_dir):
+    """write_cached must enforce CacheManager.lock_timeout."""
+    manager = CacheManager(temp_cache_dir, lock_timeout=0.05)
+    report_date = date(2024, 1, 15)
+    lock_path = manager._get_lock_path(report_date)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("99999")
+
+    start = time.monotonic()
+    with pytest.raises(CacheError, match="Failed to acquire lock"):
+        manager.write_cached(report_date, b"data")
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0
+    lock_path.unlink(missing_ok=True)
+
+
+def test_acquire_lock_recovers_stale_lock(temp_cache_dir):
+    """_acquire_lock automatically removes stale lock files past stale_lock_seconds."""
+    manager = CacheManager(temp_cache_dir, lock_timeout=0.5, stale_lock_seconds=60.0)
+    report_date = date(2024, 1, 15)
+    lock_path = manager._get_lock_path(report_date)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text("99999")
+
+    stale_time = time.time() - 120.0
+    os.utime(lock_path, (stale_time, stale_time))
+
+    assert manager._acquire_lock(report_date) is True
+    assert lock_path.read_text() == str(os.getpid())
+    manager._release_lock(report_date)
+
+
+def test_has_cached_directory_and_stat_error(cache_manager):
+    """has_cached returns False for directories and OSError during stat."""
+    report_date = date(2024, 1, 15)
+    cache_path = cache_manager._get_cache_path(report_date)
+    cache_path.mkdir()
+
+    assert cache_manager.has_cached(report_date) is False
+
+    with patch("pathlib.Path.stat", side_effect=OSError("stat failed")):
+        assert cache_manager.has_cached(report_date) is False
+
+
+def test_cache_stats_excludes_directories_and_vanished_files(cache_manager):
+    """cache_stats excludes non-regular .csv entries and survives FileNotFoundError."""
+    d1 = date(2024, 1, 15)
+    d2 = date(2024, 1, 16)
+    cache_manager.write_cached(d1, b"hello")
+    cache_manager.write_cached(d2, b"world!")
+
+    # Create a directory named like a cached CSV file
+    dir_entry = cache_manager.cache_dir / "2024-01-17.csv"
+    dir_entry.mkdir()
+
+    # Create a vanished file simulation during stat
+    vanished = cache_manager.cache_dir / "2024-01-18.csv"
+    vanished.write_bytes(b"temp")
+
+    original_stat = Path.stat
+
+    def mock_stat(self, *args, **kwargs):
+        if self.name == "2024-01-18.csv":
+            raise FileNotFoundError("vanished")
+        return original_stat(self, *args, **kwargs)
+
+    with patch("pathlib.Path.stat", mock_stat):
+        stats = cache_manager.cache_stats()
+
+    assert stats["count"] == 2
+    assert stats["size_bytes"] == len(b"hello") + len(b"world!")
+    assert stats["oldest_file"] == d1
+    assert stats["newest_file"] == d2
