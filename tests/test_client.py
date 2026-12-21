@@ -364,3 +364,28 @@ class TestShortsClient:
         assert result.record_count == 1
         assert mock_session.get.call_count == 2
         mock_session.head.assert_not_called()
+
+    def test_client_propagates_timeout_to_resolver(self):
+        """ShortsClient wires settings.timeout into CompositeResolver."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20240115", "version": "01"}]
+
+        csv_resp = Mock()
+        csv_resp.status_code = 200
+        csv_resp.raise_for_status.return_value = None
+        csv_resp.content = b"Product,Short Qty,Issued Qty\nBHP,100,1000\n"
+        mock_session.get.side_effect = [index_resp, csv_resp]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, session=mock_session, timeout=12.5)
+            assert client.resolver.timeout == 12.5  # type: ignore[attr-defined]
+            assert client.resolver.asic.timeout == 12.5  # type: ignore[attr-defined]
+            assert client.resolver.default.timeout == 12.5  # type: ignore[attr-defined]
+            client.fetch_day(date(2024, 1, 15))
+
+        assert [c.kwargs["timeout"] for c in mock_session.get.call_args_list] == [
+            12.5,
+            12.5,
+        ]

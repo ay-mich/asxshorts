@@ -274,10 +274,10 @@ class TestAsicResolver:
 
         expected = f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
         assert result == expected
-        self.session.head.assert_called_once_with(expected, timeout=10)
+        self.session.head.assert_called_once_with(expected, timeout=20.0)
 
     def test_url_for_ambiguous_entries_verifies_head(self):
-        """Ambiguous multiple entries for a date probe with HEAD even if verify_head=False."""
+        """Ambiguous multiple entries probe highest version first and fall back on 404."""
         resolver = AsicResolver(self.base_url, self.session, verify_head=False)
 
         mock_resp = Mock()
@@ -291,9 +291,92 @@ class TestAsicResolver:
 
         result = resolver.url_for(self.test_date)
 
-        expected = f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
-        assert result == expected
-        assert self.session.head.call_count == 2
+        expected_v2 = (
+            f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        )
+        expected_v1 = (
+            f"{self.base_url}/short-selling/RR20231215-01-SSDailyAggShortPos.csv"
+        )
+        assert result == expected_v1
+        assert [c.args[0] for c in self.session.head.call_args_list] == [
+            expected_v2,
+            expected_v1,
+        ]
+
+    def test_url_for_selects_highest_version_first(self):
+        """Selects -02 over -01 and numeric -10 over -02 when multiple revisions exist."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=False)
+
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [
+            {"date": "20231215", "version": "01"},
+            {"date": "20231215", "version": "02"},
+            {"date": "20231214", "version": "2"},
+            {"date": "20231214", "version": "10"},
+        ]
+        self.session.get.return_value = mock_resp
+        self.session.head.return_value = Mock(status_code=200)
+
+        assert (
+            resolver.url_for(date(2023, 12, 15))
+            == f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        )
+        assert (
+            resolver.url_for(date(2023, 12, 14))
+            == f"{self.base_url}/short-selling/RR20231214-10-SSDailyAggShortPos.csv"
+        )
+        # Index fetched once and indexed by date in a dict
+        self.session.get.assert_called_once()
+        assert isinstance(resolver._index_cache, dict)
+        assert [e["version"] for e in resolver._index_cache[date(2023, 12, 15)]] == [
+            "02",
+            "01",
+        ]
+        assert [e["version"] for e in resolver._index_cache[date(2023, 12, 14)]] == [
+            "10",
+            "2",
+        ]
+
+    def test_url_for_selects_highest_version_from_direct_filenames(self):
+        """Selects highest revision when entries specify direct file/url names."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=False)
+
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [
+            {"date": "2023-12-15", "file": "RR20231215-01-SSDailyAggShortPos.csv"},
+            {"date": "2023-12-15", "file": "RR20231215-02-SSDailyAggShortPos.csv"},
+        ]
+        self.session.get.return_value = mock_resp
+        self.session.head.return_value = Mock(status_code=200)
+
+        result = resolver.url_for(self.test_date)
+        assert (
+            result
+            == f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        )
+
+    def test_custom_timeout_forwarded(self):
+        """AsicResolver forwards custom timeout to both index GET and HEAD probes."""
+        resolver = AsicResolver(
+            self.base_url, self.session, verify_head=True, timeout=7.5
+        )
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [{"date": "20231215", "version": "01"}]
+        self.session.get.return_value = mock_resp
+        self.session.head.return_value = Mock(status_code=200)
+
+        resolver.url_for(self.test_date)
+
+        self.session.get.assert_called_once_with(
+            f"{self.base_url}/short-selling/short-selling-data.json", timeout=7.5
+        )
+        self.session.head.assert_called_once_with(
+            f"{self.base_url}/short-selling/RR20231215-01-SSDailyAggShortPos.csv",
+            timeout=7.5,
+        )
 
     def test_url_for_verify_head_404_raises(self):
         """Raises NotFoundError when verify_head=True and HEAD returns 404."""
@@ -599,3 +682,40 @@ class TestCompositeResolver:
             == f"{self.base_url}/data/short-selling/20231216.csv"
         )
         assert self.session.head.call_count == 3
+
+    def test_timeout_propagates_to_underlying_resolvers(self):
+        """CompositeResolver forwards custom timeout to AsicResolver and DefaultResolver."""
+        resolver = CompositeResolver(self.base_url, self.session, timeout=4.5)
+        assert resolver.timeout == 4.5
+        assert resolver.asic.timeout == 4.5
+        assert resolver.default.timeout == 4.5
+
+        self.session.get.side_effect = requests.RequestException("index down")
+        self.session.head.return_value = Mock(status_code=200)
+
+        resolver.url_for(self.test_date)
+
+        self.session.get.assert_called_once_with(
+            f"{self.base_url}/short-selling/short-selling-data.json", timeout=4.5
+        )
+        self.session.head.assert_called_once_with(
+            f"{self.base_url}/data/short-selling/20231216.csv", timeout=4.5
+        )
+
+    def test_default_and_configurable_resolver_custom_timeout(self):
+        """DefaultResolver and ConfigurableResolver honor custom timeout."""
+        default_resolver = DefaultResolver(self.base_url, self.session, timeout=3.25)
+        configurable_resolver = ConfigurableResolver(
+            self.base_url, self.session, timeout=6.5
+        )
+        self.session.head.return_value = Mock(status_code=200)
+
+        default_resolver.url_for(self.test_date)
+        self.session.head.assert_called_with(
+            f"{self.base_url}/data/short-selling/20231216.csv", timeout=3.25
+        )
+
+        configurable_resolver.url_for(self.test_date)
+        self.session.head.assert_called_with(
+            f"{self.base_url}/data/short-selling/20231216.csv", timeout=6.5
+        )
