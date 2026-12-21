@@ -96,7 +96,11 @@ class ShortsClient:
             self.resolver = resolver
         else:
             # Prefer ASIC JSON-based resolution with DefaultResolver fallback
-            self.resolver = CompositeResolver(self.settings.base_url, self.session)
+            self.resolver = CompositeResolver(
+                self.settings.base_url,
+                self.session,
+                timeout=self.settings.timeout,
+            )
 
         logger.debug(
             f"Initialized ShortsClient with cache_dir={self.settings.cache_dir}, base_url={self.settings.base_url}"
