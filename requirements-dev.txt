@@ -1498,9 +1498,9 @@ typer==0.29.3 \
     --hash=sha256:1fd37275046faecc86caa2e0e313978c10db71533fc0fe1a48f4e03a60efc23c \
     --hash=sha256:8189a53bb9684dc551e0b61e71904b323214884f2eb14bfe71aa859ae980d10a
     # via asxshorts
-types-python-dateutil==2.9.0.20261122 \
-    --hash=sha256:1db0012e9e63028891e36fd8a9f685dc4e8cf89353fbefcf6b1eb55538e9f7ed \
-    --hash=sha256:c2c257d7ce04f8ede622bb2452223461ee3016872f59d2351522723073e226ff
+types-python-dateutil==2.9.0.20261218 \
+    --hash=sha256:0f2e3c95d47b7dec3071c0426ab80db2a4f9ddda1e4ce84169a01782bff497ec \
+    --hash=sha256:3fb5733ef1a632cbd01c478d7e73c545acc5e4734a877525c7c7f6178e28c6e9
     # via asxshorts
 types-requests==2.33.0.20261030 \
     --hash=sha256:06cfc2e92399bf46eda78a65cd0e2203d29ebbeede78b4ab0a5922f749ce1492 \
