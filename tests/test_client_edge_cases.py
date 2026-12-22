@@ -359,24 +359,32 @@ def test_cleanup_cache_with_old_files(mock_session, mock_resolver):
     mock_old_file.stat.return_value.st_mtime = time.time() - (
         40 * 24 * 3600
     )  # 40 days old
+    mock_old_file.stat.return_value.st_size = 512
+    mock_old_file.stat.return_value.st_mode = 0o100644
     mock_new_file = Mock()
     mock_new_file.stat.return_value.st_mtime = time.time() - (
         10 * 24 * 3600
     )  # 10 days old
+    mock_new_file.stat.return_value.st_size = 256
+    mock_new_file.stat.return_value.st_mode = 0o100644
 
     mock_cache_dir.glob.return_value = [mock_old_file, mock_new_file]
 
     mock_cache = Mock()
     mock_cache.cache_dir = mock_cache_dir
+    mock_cache.cleanup_stale_locks.return_value = 0
 
     with patch("asxshorts.client.CacheManager", return_value=mock_cache):
         client = ShortsClient(session=mock_session, resolver=mock_resolver)
-        client.cleanup_cache(max_age_days=30)
+        result = client.cleanup_cache(max_age_days=30)
 
         # Should remove old file but not new file
         mock_old_file.unlink.assert_called_once()
         mock_new_file.unlink.assert_not_called()
-        mock_cache.cleanup_stale_locks.assert_called_once()
+        mock_cache.cleanup_stale_locks.assert_called_once_with(dry_run=False)
+        assert result.matched_files == 1
+        assert result.removed_files == 1
+        assert result.bytes_freed == 512
 
 
 def test_cleanup_cache_unlink_error(mock_session, mock_resolver):
@@ -387,19 +395,26 @@ def test_cleanup_cache_unlink_error(mock_session, mock_resolver):
     mock_old_file.stat.return_value.st_mtime = time.time() - (
         40 * 24 * 3600
     )  # 40 days old
+    mock_old_file.stat.return_value.st_size = 128
+    mock_old_file.stat.return_value.st_mode = 0o100644
     mock_old_file.unlink.side_effect = OSError("Permission denied")
 
     mock_cache_dir.glob.return_value = [mock_old_file]
 
     mock_cache = Mock()
     mock_cache.cache_dir = mock_cache_dir
+    mock_cache.cleanup_stale_locks.return_value = 0
 
     with patch("asxshorts.client.CacheManager", return_value=mock_cache):
         client = ShortsClient(session=mock_session, resolver=mock_resolver)
 
         # Should not raise exception despite unlink error
-        client.cleanup_cache(max_age_days=30)
+        result = client.cleanup_cache(max_age_days=30)
         mock_old_file.unlink.assert_called_once()
+        assert result.matched_files == 1
+        assert result.removed_files == 0
+        assert result.bytes_matched == 128
+        assert result.bytes_freed == 0
 
 
 def test_context_manager(mock_session, mock_resolver):

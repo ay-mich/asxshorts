@@ -12,6 +12,7 @@ from asxshorts.client import ShortsClient
 from asxshorts.errors import NotFoundError
 from asxshorts.models import (
     CacheStats,
+    CleanupResult,
     ClientSettings,
     FetchResult,
     RangeResult,
@@ -268,11 +269,111 @@ class TestShortsClient:
             os.utime(new_file, (new_time, new_time))
 
             # Cleanup files older than 30 days
-            client.cleanup_cache(max_age_days=30)
+            result = client.cleanup_cache(max_age_days=30)
 
             # Old file should be removed, new file should remain
             assert not os.path.exists(old_file)
             assert os.path.exists(new_file)
+            assert isinstance(result, CleanupResult)
+            assert result.max_age_days == 30
+            assert result.dry_run is False
+            assert result.matched_files == 1
+            assert result.removed_files == 1
+            assert result.bytes_matched == 3
+            assert result.bytes_freed == 3
+            assert result.stale_locks_removed == 0
+
+    @patch("time.time")
+    def test_cleanup_cache_uses_settings_default(self, mock_time):
+        """Test cleanup_cache defaults to ClientSettings.max_cache_age_days."""
+        current_time = 1000000000
+        mock_time.return_value = current_time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = ClientSettings(cache_dir=tmpdir, max_cache_age_days=7)
+            client = ShortsClient(settings=settings)
+
+            old_file = Path(tmpdir) / "2024-01-01.csv"
+            recent_file = Path(tmpdir) / "2024-01-10.csv"
+            old_file.write_bytes(b"1234567890")
+            recent_file.write_bytes(b"abc")
+
+            old_time = current_time - (10 * 24 * 3600)
+            recent_time = current_time - (3 * 24 * 3600)
+            os.utime(old_file, (old_time, old_time))
+            os.utime(recent_file, (recent_time, recent_time))
+
+            result = client.cleanup_cache()
+
+            assert result.max_age_days == 7
+            assert result.matched_files == 1
+            assert result.removed_files == 1
+            assert result.bytes_freed == 10
+            assert not old_file.exists()
+            assert recent_file.exists()
+
+    @patch("time.time")
+    def test_cleanup_cache_dry_run(self, mock_time):
+        """Test cleanup_cache dry_run reports candidates without deleting."""
+        current_time = 1000000000
+        mock_time.return_value = current_time
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            settings = ClientSettings(cache_dir=tmpdir, max_cache_age_days=14)
+            client = ShortsClient(settings=settings)
+
+            old_file = Path(tmpdir) / "2024-01-01.csv"
+            old_file.write_bytes(b"x" * 2048)
+            old_time = current_time - (20 * 24 * 3600)
+            os.utime(old_file, (old_time, old_time))
+
+            locks_dir = Path(tmpdir) / ".locks"
+            locks_dir.mkdir(exist_ok=True)
+            stale_lock = locks_dir / "2024-01-01.lock"
+            stale_lock.write_text("lock")
+            os.utime(stale_lock, (current_time - 7200, current_time - 7200))
+
+            preview = client.cleanup_cache(dry_run=True)
+
+            assert preview.dry_run is True
+            assert preview.max_age_days == 14
+            assert preview.matched_files == 1
+            assert preview.removed_files == 0
+            assert preview.bytes_matched == 2048
+            assert preview.bytes_freed == 0
+            assert preview.bytes_matched_human == "2.0 KB"
+            assert preview.stale_locks_matched == 1
+            assert preview.stale_locks_removed == 0
+            assert old_file.exists()
+            assert stale_lock.exists()
+
+            actual = client.cleanup_cache(dry_run=False)
+            assert actual.dry_run is False
+            assert actual.removed_files == 1
+            assert actual.bytes_freed == 2048
+            assert actual.stale_locks_removed == 1
+            assert not old_file.exists()
+            assert not stale_lock.exists()
+
+    def test_cleanup_cache_empty(self):
+        """Test cleanup_cache on an empty cache directory."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(settings=ClientSettings(cache_dir=tmpdir))
+            result = client.cleanup_cache()
+
+            assert result.matched_files == 0
+            assert result.removed_files == 0
+            assert result.bytes_matched == 0
+            assert result.bytes_freed == 0
+            assert result.stale_locks_matched == 0
+            assert result.stale_locks_removed == 0
+
+    def test_cleanup_cache_negative_max_age(self):
+        """Test cleanup_cache rejects negative max_age_days."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(settings=ClientSettings(cache_dir=tmpdir))
+            with pytest.raises(ValueError, match="non-negative"):
+                client.cleanup_cache(max_age_days=-1)
 
     def test_parse_records_asic_bom_round_trip(self):
         """Test _parse_records populates ShortRecord.raw and company_name from BOM CSV."""

@@ -189,6 +189,24 @@ class ClientSettings(BaseSettings):
         return v_upper
 
 
+def format_bytes(size_bytes: int) -> str:
+    """Format a byte count into a human-readable string.
+
+    Args:
+        size_bytes: Non-negative byte count.
+
+    Returns:
+        Human-readable string using binary units (B, KB, MB, GB).
+    """
+    if size_bytes < 1024:
+        return f"{size_bytes} B"
+    if size_bytes < 1024 * 1024:
+        return f"{size_bytes / 1024:.1f} KB"
+    if size_bytes < 1024 * 1024 * 1024:
+        return f"{size_bytes / (1024 * 1024):.1f} MB"
+    return f"{size_bytes / (1024 * 1024 * 1024):.1f} GB"
+
+
 class CacheStats(BaseModel):
     """Model for cache statistics."""
 
@@ -206,14 +224,46 @@ class CacheStats(BaseModel):
     @property
     def size_human(self) -> str:
         """Human-readable size."""
-        if self.size_bytes < 1024:
-            return f"{self.size_bytes} B"
-        elif self.size_bytes < 1024 * 1024:
-            return f"{self.size_bytes / 1024:.1f} KB"
-        elif self.size_bytes < 1024 * 1024 * 1024:
-            return f"{self.size_bytes / (1024 * 1024):.1f} MB"
-        else:
-            return f"{self.size_bytes / (1024 * 1024 * 1024):.1f} GB"
+        return format_bytes(self.size_bytes)
+
+
+class CleanupResult(BaseModel):
+    """Model for cache cleanup operation results."""
+
+    max_age_days: int = Field(
+        default=30, ge=0, description="Maximum cache age threshold in days"
+    )
+    dry_run: bool = Field(
+        default=False, description="Whether cleanup ran in preview (dry-run) mode"
+    )
+    matched_files: int = Field(
+        default=0, ge=0, description="Number of cache files matching the age threshold"
+    )
+    removed_files: int = Field(
+        default=0, ge=0, description="Number of cache files removed"
+    )
+    bytes_matched: int = Field(
+        default=0, ge=0, description="Total bytes of matched cache files"
+    )
+    bytes_freed: int = Field(
+        default=0, ge=0, description="Total bytes freed by removed cache files"
+    )
+    stale_locks_matched: int = Field(
+        default=0, ge=0, description="Number of stale lock files matching threshold"
+    )
+    stale_locks_removed: int = Field(
+        default=0, ge=0, description="Number of stale lock files removed"
+    )
+
+    @property
+    def bytes_matched_human(self) -> str:
+        """Human-readable size of matched cache files."""
+        return format_bytes(self.bytes_matched)
+
+    @property
+    def bytes_freed_human(self) -> str:
+        """Human-readable size of freed bytes."""
+        return format_bytes(self.bytes_freed)
 
 
 class FetchResult(BaseModel):
