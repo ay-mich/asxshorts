@@ -2,6 +2,7 @@
 
 import logging
 import math
+import stat
 import time
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -14,7 +15,15 @@ from urllib3.util.retry import Retry
 
 from .cache import CacheManager
 from .errors import FetchError, NotFoundError, ParseError, RateLimitError
-from .models import CacheStats, ClientSettings, FetchResult, RangeResult, ShortRecord
+from .models import (
+    CacheStats,
+    CleanupResult,
+    ClientSettings,
+    FetchResult,
+    RangeResult,
+    ShortRecord,
+    format_bytes,
+)
 from .parse import parse_csv_content, validate_records
 
 # Expose DefaultResolver symbol for tests that patch it, even though
@@ -392,27 +401,94 @@ class ShortsClient:
         stats = self.cache.cache_stats()
         return CacheStats(**stats)
 
-    def cleanup_cache(self, max_age_days: int = 30) -> None:
-        """Remove cached files older than max_age_days."""
-        logger.info(f"Cleaning up cache files older than {max_age_days} days")
+    def cleanup_cache(
+        self, max_age_days: int | None = None, *, dry_run: bool = False
+    ) -> CleanupResult:
+        """Remove cached files older than max_age_days.
 
-        cutoff_time = time.time() - (max_age_days * 24 * 3600)
+        Args:
+            max_age_days: Maximum age in days; defaults to
+                ``self.settings.max_cache_age_days`` when ``None``.
+            dry_run: When ``True``, count matching files and locks without
+                deleting anything.
+
+        Returns:
+            CleanupResult summarizing matched/removed files, bytes, and locks.
+
+        Raises:
+            ValueError: If ``max_age_days`` is negative.
+        """
+        effective_max_age = (
+            self.settings.max_cache_age_days if max_age_days is None else max_age_days
+        )
+        if effective_max_age < 0:
+            raise ValueError("max_age_days must be non-negative")
+
+        action = "Previewing" if dry_run else "Cleaning up"
+        logger.info(f"{action} cache files older than {effective_max_age} days")
+
+        cutoff_time = time.time() - (effective_max_age * 24 * 3600)
         cache_dir = self.cache.cache_dir
 
-        removed_count = 0
+        matched_files = 0
+        removed_files = 0
+        bytes_matched = 0
+        bytes_freed = 0
+
         for cache_file in cache_dir.glob("*.csv"):
-            if cache_file.stat().st_mtime < cutoff_time:
-                try:
-                    cache_file.unlink()
-                    removed_count += 1
-                    logger.debug(f"Removed old cache file: {cache_file}")
-                except OSError as e:
-                    logger.warning(f"Failed to remove {cache_file}: {e}")
+            try:
+                file_stat = cache_file.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                logger.warning(f"Failed to stat {cache_file}: {e}")
+                continue
 
-        logger.info(f"Removed {removed_count} old cache files")
+            if isinstance(file_stat.st_mode, int) and not stat.S_ISREG(
+                file_stat.st_mode
+            ):
+                continue
 
-        # Also cleanup stale locks
-        self.cache.cleanup_stale_locks()
+            if file_stat.st_mtime < cutoff_time:
+                file_size = (
+                    file_stat.st_size if isinstance(file_stat.st_size, int) else 0
+                )
+                matched_files += 1
+                bytes_matched += file_size
+                if not dry_run:
+                    try:
+                        cache_file.unlink()
+                        removed_files += 1
+                        bytes_freed += file_size
+                        logger.debug(f"Removed old cache file: {cache_file}")
+                    except OSError as e:
+                        logger.warning(f"Failed to remove {cache_file}: {e}")
+
+        lock_count_raw = self.cache.cleanup_stale_locks(dry_run=dry_run)
+        lock_count = lock_count_raw if isinstance(lock_count_raw, int) else 0
+        stale_locks_matched = lock_count
+        stale_locks_removed = 0 if dry_run else lock_count
+
+        if dry_run:
+            logger.info(
+                f"Dry run matched {matched_files} old cache files "
+                f"({format_bytes(bytes_matched)})"
+            )
+        else:
+            logger.info(
+                f"Removed {removed_files} old cache files ({format_bytes(bytes_freed)})"
+            )
+
+        return CleanupResult(
+            max_age_days=effective_max_age,
+            dry_run=dry_run,
+            matched_files=matched_files,
+            removed_files=removed_files,
+            bytes_matched=bytes_matched,
+            bytes_freed=bytes_freed,
+            stale_locks_matched=stale_locks_matched,
+            stale_locks_removed=stale_locks_removed,
+        )
 
     def __enter__(self) -> "ShortsClient":
         """Context manager entry."""
