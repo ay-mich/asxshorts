@@ -10,6 +10,13 @@ from .errors import (
     ParseError,
     RateLimitError,
 )
+from .models import (
+    CacheStats,
+    ClientSettings,
+    FetchResult,
+    RangeResult,
+    ShortRecord,
+)
 
 # Optional adapters (imported on demand)
 try:
@@ -28,6 +35,11 @@ except ImportError:
 
 __all__ = [
     "ShortsClient",
+    "ShortRecord",
+    "ClientSettings",
+    "FetchResult",
+    "RangeResult",
+    "CacheStats",
     "FetchError",
     "NotFoundError",
     "RateLimitError",

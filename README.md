@@ -48,7 +48,7 @@ print(f"{period.total_records} records across {len(period.successful_dates)} dat
 print("Dates without results:", period.failed_dates)
 ```
 
-Each `ShortRecord` contains the report date and ASX code, along with fields such as shares sold short, issued shares, and percentage short when the source provides them. Use `record.model_dump(mode="json")` for a JSON-compatible dictionary.
+Each `ShortRecord` contains the report date and ASX code, along with fields such as shares sold short, issued shares, and percentage short when the source provides them. Use `record.model_dump(mode="json")` for a JSON-compatible dictionary. `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` are also exported directly from `asxshorts`.
 
 An unavailable single-day report raises `NotFoundError`. A range returns successful dates alongside `failed_dates`, which can include weekends, holidays, dates pending publication, and request errors. The examples use published historical dates to account for ASIC's reporting lag.
 
@@ -92,12 +92,13 @@ Use `create_polars_adapter()` for a Polars DataFrame. Use `to_pandas(records)` o
 
 ## Configuration and caching
 
-Configure a client in Python or set environment variables such as `ASXSHORTS_CACHE_DIR`, `ASXSHORTS_BASE_URL`, and `ASXSHORTS_USER_AGENT`.
+Configure a client in Python with `ShortsClient` or `ClientSettings`, or set environment variables such as `ASXSHORTS_CACHE_DIR`, `ASXSHORTS_BASE_URL`, and `ASXSHORTS_USER_AGENT`.
 
 ```python
-from asxshorts import ShortsClient
+from asxshorts import ClientSettings, ShortsClient
 
-client = ShortsClient(cache_dir="./cache", timeout=30.0, retries=3)
+settings = ClientSettings(cache_dir="./cache", timeout=30.0, retries=3)
+client = ShortsClient(settings=settings)
 ```
 
 The default cache location is platform-specific.
