@@ -41,6 +41,8 @@ jobs:
           cache-suffix: ci
       - name: Install locked dependencies
         run: uv sync --locked --extra dev --extra pandas --extra polars
+      - name: Check exported development dependencies resolve
+        run: uv pip install --dry-run -r requirements-dev.txt
       - name: Lint (ruff)
         run: |
           uv run --no-sync ruff format --check src/ tests/
