@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Export `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` from top-level `asxshorts` and tighten `[tool.mypy]` checks (`disallow_untyped_defs`, `check_untyped_defs`, `no_implicit_optional`, `warn_redundant_casts`, `warn_unused_ignores`).
+
 - Add `CleanupResult` model, `dry_run` preview mode, and `ClientSettings.max_cache_age_days` fallback to `ShortsClient.cleanup_cache`, and expose `--dry-run` and exact count/byte summaries in `cleanup-cache` and `cache cleanup`.
 - Forward `ClientSettings.cache_lock_timeout` to `CacheManager`, automatically recover stale lock files in `_acquire_lock`, harden `has_cached` and `cache_stats` against non-regular files and concurrent deletion races, display `size_human`/`oldest_file`/`newest_file` in `asxshorts cache stats`, and add `ShortsClient.cached_dates()` and `asxshorts cache list` (`--json`).
 - Align empty `to_pandas([])` and `to_polars([])` DataFrame schemas with canonical `ShortRecord` columns and dtypes, clean mixed numeric sentinel values (`"-"`, `""`, `"N/A"`, `"NA"`) to nulls before DataFrame conversion, and add `include_raw: bool = False` (excluding `raw` by default).

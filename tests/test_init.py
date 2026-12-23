@@ -18,6 +18,22 @@ def test_core_imports():
     assert hasattr(asxshorts, "ShortsClient")
     assert asxshorts.ShortsClient is not None
 
+    # Test core models
+    from asxshorts import (
+        CacheStats,
+        ClientSettings,
+        FetchResult,
+        RangeResult,
+        ShortRecord,
+    )
+    from asxshorts import models as asxshorts_models
+
+    assert ShortRecord is asxshorts_models.ShortRecord
+    assert ClientSettings is asxshorts_models.ClientSettings
+    assert FetchResult is asxshorts_models.FetchResult
+    assert RangeResult is asxshorts_models.RangeResult
+    assert CacheStats is asxshorts_models.CacheStats
+
     # Test exceptions
     assert hasattr(asxshorts, "FetchError")
     assert hasattr(asxshorts, "NotFoundError")
@@ -32,6 +48,11 @@ def test_all_exports():
 
     expected_core_exports = [
         "ShortsClient",
+        "ShortRecord",
+        "ClientSettings",
+        "FetchResult",
+        "RangeResult",
+        "CacheStats",
         "FetchError",
         "NotFoundError",
         "RateLimitError",
@@ -135,6 +156,11 @@ def test_conditional_imports_structure():
     # Test that core exports are always present
     core_exports = [
         "ShortsClient",
+        "ShortRecord",
+        "ClientSettings",
+        "FetchResult",
+        "RangeResult",
+        "CacheStats",
         "FetchError",
         "NotFoundError",
         "RateLimitError",

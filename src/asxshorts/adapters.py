@@ -22,14 +22,14 @@ from .parse import clean_numeric_value
 
 # Optional dependencies are required only when their adapters are used.
 try:
-    import pandas as pd  # type: ignore
+    import pandas as pd
 except Exception:  # pragma: no cover - environment without pandas
-    pd = None  # type: ignore[assignment]
+    globals()["pd"] = None
 
 try:
-    import polars as pl  # type: ignore
+    import polars as pl
 except Exception:  # pragma: no cover - environment without polars
-    pl = None  # type: ignore[assignment]
+    globals()["pl"] = None
 
 
 CANONICAL_COLUMNS = (
@@ -169,7 +169,7 @@ class PandasAdapter:
                 "pandas is required for PandasAdapter. "
                 "Install with: pip install 'asxshorts[pandas]'"
             )
-        self.pd = pd  # type: ignore[assignment]
+        self.pd = pd
 
     def fetch_day_df(
         self, d: date, *, force: bool = False, include_raw: bool = False
@@ -231,7 +231,7 @@ class PolarsAdapter:
                 "polars is required for PolarsAdapter. "
                 "Install with: pip install 'asxshorts[polars]'"
             )
-        self.pl = pl  # type: ignore[assignment]
+        self.pl = pl
 
     def fetch_day_df(
         self, d: date, *, force: bool = False, include_raw: bool = False
