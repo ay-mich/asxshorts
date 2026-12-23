@@ -9,7 +9,7 @@ from typer.testing import CliRunner
 
 from asxshorts.cli import _within_publish_lag, app
 from asxshorts.errors import FetchError, NotFoundError
-from asxshorts.models import FetchResult, RangeResult
+from asxshorts.models import CleanupResult, FetchResult, RangeResult
 
 
 @pytest.fixture
@@ -226,13 +226,22 @@ def test_cleanup_cache_command(runner):
     """Test cleanup_cache command."""
     with patch("asxshorts.cli.ShortsClient") as mock_client_class:
         mock_client = Mock()
+        mock_client.cleanup_cache.return_value = CleanupResult(
+            max_age_days=60,
+            dry_run=False,
+            matched_files=2,
+            removed_files=2,
+            bytes_matched=1536,
+            bytes_freed=1536,
+            stale_locks_removed=0,
+        )
         mock_client_class.return_value = mock_client
 
         result = runner.invoke(app, ["cleanup-cache", "--max-age", "60"])
 
         assert result.exit_code == 0
-        assert "Cleaned up cache files older than 60 days" in result.stdout
-        mock_client.cleanup_cache.assert_called_once_with(60)
+        assert "Removed 2 cache files (1.5 KB) older than 60 days" in result.stdout
+        mock_client.cleanup_cache.assert_called_once_with(60, dry_run=False)
 
 
 def test_version_command(runner):
@@ -466,10 +475,61 @@ def test_cache_subcommands(runner):
         assert "Cache cleared" in clear_result.stdout
         mock_client.clear_cache.assert_called_once()
 
+        mock_client.cleanup_cache.return_value = CleanupResult(
+            max_age_days=14,
+            dry_run=False,
+            matched_files=1,
+            removed_files=1,
+            bytes_matched=512,
+            bytes_freed=512,
+            stale_locks_removed=0,
+        )
         cleanup_result = runner.invoke(app, ["cache", "cleanup", "--max-age", "14"])
         assert cleanup_result.exit_code == 0
-        assert "older than 14 days" in cleanup_result.stdout
-        mock_client.cleanup_cache.assert_called_once_with(14)
+        assert "1 cache file (512 B) older than 14 days" in cleanup_result.stdout
+        mock_client.cleanup_cache.assert_called_once_with(14, dry_run=False)
+
+
+def test_cleanup_cache_env_default_and_dry_run(runner, tmp_path, monkeypatch):
+    """Test CLI cleanup honors ASXSHORTS_MAX_CACHE_AGE_DAYS and --dry-run."""
+    import os
+    import time
+
+    monkeypatch.setenv("ASXSHORTS_MAX_CACHE_AGE_DAYS", "7")
+
+    old_file = tmp_path / "2024-01-01.csv"
+    old_file.write_bytes(b"a" * 2048)
+    old_time = time.time() - (10 * 24 * 3600)
+    os.utime(old_file, (old_time, old_time))
+
+    dry_result = runner.invoke(
+        app, ["cleanup-cache", "--cache-dir", str(tmp_path), "--dry-run"]
+    )
+    assert dry_result.exit_code == 0
+    assert "Dry run: would remove 1 cache file (2.0 KB) older than 7 days" in (
+        dry_result.stdout
+    )
+    assert old_file.exists()
+
+    alias_dry_result = runner.invoke(
+        app, ["cache", "cleanup", "--cache-dir", str(tmp_path), "--dry-run"]
+    )
+    assert alias_dry_result.exit_code == 0
+    assert "Dry run: would remove 1 cache file (2.0 KB) older than 7 days" in (
+        alias_dry_result.stdout
+    )
+    assert old_file.exists()
+
+    live_result = runner.invoke(app, ["cache", "cleanup", "--cache-dir", str(tmp_path)])
+    assert live_result.exit_code == 0
+    assert "Removed 1 cache file (2.0 KB) older than 7 days" in live_result.stdout
+    assert not old_file.exists()
+
+    empty_result = runner.invoke(app, ["cleanup-cache", "--cache-dir", str(tmp_path)])
+    assert empty_result.exit_code == 0
+    assert "No cache files older than 7 days removed (0 files, 0 B)" in (
+        empty_result.stdout
+    )
 
 
 def test_fetch_not_found_weekend_and_publish_lag_notes(runner):

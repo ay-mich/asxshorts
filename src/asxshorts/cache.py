@@ -279,15 +279,35 @@ class CacheManager:
         except OSError as e:
             raise CacheError(f"Failed to get cache stats: {e}") from e
 
-    def cleanup_stale_locks(self, max_age_seconds: int = 3600) -> None:
-        """Remove stale lock files older than max_age_seconds."""
+    def cleanup_stale_locks(
+        self, max_age_seconds: int = 3600, *, dry_run: bool = False
+    ) -> int:
+        """Remove stale lock files older than max_age_seconds.
+
+        Args:
+            max_age_seconds: Lock age threshold in seconds.
+            dry_run: When True, count stale locks without removing them.
+
+        Returns:
+            Number of stale lock files removed (or matched when dry_run is True).
+        """
+        count = 0
         try:
             if not self.locks_dir.exists():
-                return
+                return 0
             current_time = time.time()
             for lock_file in self.locks_dir.glob("*.lock"):
-                if current_time - lock_file.stat().st_mtime > max_age_seconds:
-                    lock_file.unlink(missing_ok=True)
-                    logger.debug(f"Removed stale lock: {lock_file}")
+                try:
+                    file_stat = lock_file.stat()
+                except FileNotFoundError:
+                    continue
+                if current_time - file_stat.st_mtime > max_age_seconds:
+                    if dry_run:
+                        count += 1
+                    else:
+                        lock_file.unlink(missing_ok=True)
+                        count += 1
+                        logger.debug(f"Removed stale lock: {lock_file}")
         except OSError as e:
             logger.warning(f"Failed to cleanup stale locks: {e}")
+        return count

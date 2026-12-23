@@ -9,7 +9,13 @@ from typer.testing import CliRunner
 
 from asxshorts.cli import app, setup_logging
 from asxshorts.errors import CacheError, NotFoundError
-from asxshorts.models import CacheStats, FetchResult, RangeResult, ShortRecord
+from asxshorts.models import (
+    CacheStats,
+    CleanupResult,
+    FetchResult,
+    RangeResult,
+    ShortRecord,
+)
 
 
 class TestSetupLogging:
@@ -305,13 +311,22 @@ class TestCacheCommands:
     def test_cleanup_cache(self, mock_client_class):
         """Test cleanup cache command."""
         mock_client = Mock()
-        mock_client.cleanup_cache.return_value = None
+        mock_client.cleanup_cache.return_value = CleanupResult(
+            max_age_days=30,
+            dry_run=False,
+            matched_files=2,
+            removed_files=2,
+            bytes_matched=2048,
+            bytes_freed=2048,
+            stale_locks_removed=0,
+        )
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["cleanup-cache", "--max-age", "30"])
 
         assert result.exit_code == 0
-        mock_client.cleanup_cache.assert_called_once()
+        mock_client.cleanup_cache.assert_called_once_with(30, dry_run=False)
+        assert "2 cache files (2.0 KB)" in result.stdout
 
 
 class TestVersionCommand:

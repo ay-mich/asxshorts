@@ -6,7 +6,7 @@ import traceback
 from datetime import date, datetime, timedelta
 from importlib.metadata import version as get_version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 import typer
@@ -15,6 +15,9 @@ from dateutil.parser import parse as parse_date
 from .client import ShortsClient
 from .errors import CacheError, FetchError, NotFoundError
 from .models import ClientSettings
+
+if TYPE_CHECKING:
+    from .models import CleanupResult
 
 
 def asx_today() -> date:
@@ -371,10 +374,52 @@ def cache_clear_cmd(
     clear_cache(cache_dir=cache_dir, confirm=confirm)
 
 
+def _format_cleanup_summary(result: "CleanupResult") -> str:
+    """Format a human-readable summary line for cache cleanup results."""
+    if result.dry_run:
+        if result.matched_files == 0 and result.stale_locks_matched == 0:
+            return (
+                f"Dry run: no cache files older than {result.max_age_days} "
+                "days found (0 B)"
+            )
+        file_word = "file" if result.matched_files == 1 else "files"
+        msg = (
+            f"Dry run: would remove {result.matched_files} cache {file_word} "
+            f"({result.bytes_matched_human}) older than {result.max_age_days} days"
+        )
+        if result.stale_locks_matched > 0:
+            lock_word = "lock" if result.stale_locks_matched == 1 else "locks"
+            msg += f" and {result.stale_locks_matched} stale {lock_word}"
+        return msg
+
+    if result.removed_files == 0 and result.stale_locks_removed == 0:
+        return (
+            f"No cache files older than {result.max_age_days} days removed "
+            "(0 files, 0 B)"
+        )
+    file_word = "file" if result.removed_files == 1 else "files"
+    msg = (
+        f"✓ Removed {result.removed_files} cache {file_word} "
+        f"({result.bytes_freed_human}) older than {result.max_age_days} days"
+    )
+    if result.stale_locks_removed > 0:
+        lock_word = "lock" if result.stale_locks_removed == 1 else "locks"
+        msg += f" and {result.stale_locks_removed} stale {lock_word}"
+    return msg
+
+
 @app.command()
 def cleanup_cache(
-    max_age_days: int = typer.Option(
-        30, "--max-age", help="Remove files older than this many days"
+    max_age_days: int | None = typer.Option(
+        None,
+        "--max-age",
+        min=0,
+        help="Remove files older than this many days (defaults to setting)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Preview files that would be removed without deleting them",
     ),
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="Custom cache directory"
@@ -388,15 +433,23 @@ def cleanup_cache(
 
     settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
     client = ShortsClient(settings=settings)
-    client.cleanup_cache(max_age_days)
-    typer.echo(f"✓ Cleaned up cache files older than {max_age_days} days")
+    result = client.cleanup_cache(max_age_days, dry_run=dry_run)
+    typer.echo(_format_cleanup_summary(result))
 
 
 # Add as subcommand: cache cleanup
 @cache_app.command(name="cleanup")
 def cache_cleanup_cmd(
-    max_age_days: int = typer.Option(
-        30, "--max-age", help="Remove files older than this many days"
+    max_age_days: int | None = typer.Option(
+        None,
+        "--max-age",
+        min=0,
+        help="Remove files older than this many days (defaults to setting)",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Preview files that would be removed without deleting them",
     ),
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="Custom cache directory"
@@ -406,7 +459,12 @@ def cache_cleanup_cmd(
     ),
 ) -> None:
     """Remove old cached files (alias)."""
-    cleanup_cache(max_age_days=max_age_days, cache_dir=cache_dir, verbose=verbose)
+    cleanup_cache(
+        max_age_days=max_age_days,
+        dry_run=dry_run,
+        cache_dir=cache_dir,
+        verbose=verbose,
+    )
 
 
 @app.command()
