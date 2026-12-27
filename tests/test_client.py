@@ -2,19 +2,22 @@
 
 import os
 import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
+import requests
 
 from asxshorts.client import ShortsClient
-from asxshorts.errors import NotFoundError
+from asxshorts.errors import FetchError, NotFoundError, ParseError, RateLimitError
 from asxshorts.models import (
     CacheStats,
     CleanupResult,
     ClientSettings,
     FetchResult,
+    MissingDateReason,
     RangeResult,
 )
 
@@ -208,6 +211,104 @@ class TestShortsClient:
         assert date(2024, 1, 15) in result.successful_dates
         assert date(2024, 1, 17) in result.successful_dates
         assert date(2024, 1, 16) in result.failed_dates
+
+    def test_fetch_range_missing_date_reasons(self):
+        """fetch_range records evidence-backed MissingDateInfo reasons and transient dates."""
+        # Fixed Sydney date: Wednesday 2024-01-24
+        fixed_now = datetime(2024, 1, 24, 12, 0, tzinfo=ZoneInfo("Australia/Sydney"))
+
+        # Range covers:
+        # 2024-01-12 (Fri, > 7d lag) -> NotFoundError -> unknown
+        # 2024-01-13 (Sat) -> NotFoundError -> weekend
+        # 2024-01-14 (Sun) -> NotFoundError -> weekend
+        # 2024-01-15 (Mon) -> success
+        # 2024-01-16 (Tue) -> RateLimitError -> rate_limited (retryable)
+        # 2024-01-17 (Wed) -> FetchError -> request_error (retryable)
+        # 2024-01-18 (Thu) -> ParseError -> parse_error
+        # 2024-01-19 (Fri) -> requests.Timeout -> request_error (retryable)
+        # 2024-01-22 (Mon, within 7d lag) -> NotFoundError -> pending_publication
+        start_date = date(2024, 1, 12)
+        end_date = date(2024, 1, 22)
+
+        def fake_fetch_day(d: date, *, force: bool = False) -> FetchResult:
+            if d == date(2024, 1, 15):
+                return FetchResult(
+                    fetch_date=d,
+                    record_count=3,
+                    from_cache=False,
+                    fetch_time_ms=10.0,
+                )
+            if d == date(2024, 1, 16):
+                raise RateLimitError("Rate limited, retry after 30s", retry_after=30)
+            if d == date(2024, 1, 17):
+                raise FetchError("HTTP 503 Service Unavailable")
+            if d == date(2024, 1, 18):
+                raise ParseError("Malformed CSV", d)
+            if d == date(2024, 1, 19):
+                raise requests.Timeout("Timed out")
+            raise NotFoundError(d)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, publish_lag_days=7)
+            with (
+                patch.object(client, "fetch_day", side_effect=fake_fetch_day),
+                patch("asxshorts.client.datetime") as mock_dt,
+            ):
+                mock_dt.now.return_value = fixed_now
+                result = client.fetch_range(start_date, end_date)
+
+        assert result.successful_dates == [date(2024, 1, 15)]
+        assert result.failed_dates == [
+            date(2024, 1, 12),
+            date(2024, 1, 13),
+            date(2024, 1, 14),
+            date(2024, 1, 16),
+            date(2024, 1, 17),
+            date(2024, 1, 18),
+            date(2024, 1, 19),
+            date(2024, 1, 20),
+            date(2024, 1, 21),
+            date(2024, 1, 22),
+        ]
+
+        reasons_by_date = {item.date: item.reason for item in result.missing_dates}
+        assert reasons_by_date == {
+            date(2024, 1, 12): MissingDateReason.UNKNOWN,
+            date(2024, 1, 13): MissingDateReason.WEEKEND,
+            date(2024, 1, 14): MissingDateReason.WEEKEND,
+            date(2024, 1, 16): MissingDateReason.RATE_LIMITED,
+            date(2024, 1, 17): MissingDateReason.REQUEST_ERROR,
+            date(2024, 1, 18): MissingDateReason.PARSE_ERROR,
+            date(2024, 1, 19): MissingDateReason.REQUEST_ERROR,
+            date(2024, 1, 20): MissingDateReason.WEEKEND,
+            date(2024, 1, 21): MissingDateReason.WEEKEND,
+            date(2024, 1, 22): MissingDateReason.PENDING_PUBLICATION,
+        }
+        assert result.transient_failed_dates == [
+            date(2024, 1, 16),
+            date(2024, 1, 17),
+            date(2024, 1, 19),
+        ]
+
+    def test_fetch_range_propagates_asic_index_transient_failures(self):
+        """Transient ASIC index failures surface as rate_limited/request_error."""
+        mock_session = Mock()
+        mock_session.get.side_effect = [
+            Mock(status_code=429, headers={"Retry-After": "10"}),
+            requests.ConnectionError("index unreachable"),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, session=mock_session)
+            result = client.fetch_range(date(2024, 1, 15), date(2024, 1, 16))
+
+        assert result.failed_dates == [date(2024, 1, 15), date(2024, 1, 16)]
+        assert [(m.date, m.reason) for m in result.missing_dates] == [
+            (date(2024, 1, 15), MissingDateReason.RATE_LIMITED),
+            (date(2024, 1, 16), MissingDateReason.REQUEST_ERROR),
+        ]
+        assert result.transient_failed_dates == [date(2024, 1, 15), date(2024, 1, 16)]
+        mock_session.head.assert_not_called()
 
     def test_cache_stats(self):
         """Test cache_stats method."""

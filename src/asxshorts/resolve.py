@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from .errors import NotFoundError
+from .errors import FetchError, NotFoundError, RateLimitError, parse_retry_after
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,23 @@ class UrlResolver(Protocol):
     def url_for(self, d: date) -> str:
         """Resolve URL for given date."""
         ...
+
+
+def _rate_limit_error_from_response(
+    resp: Any, requested_date: date, url: str
+) -> RateLimitError:
+    """Build a RateLimitError from an HTTP 429 response or mock."""
+    headers = getattr(resp, "headers", None)
+    raw_retry: str | None = None
+    if headers is not None and hasattr(headers, "get"):
+        raw_retry = headers.get("Retry-After") or headers.get("retry-after")
+    retry_after = parse_retry_after(raw_retry)
+    return RateLimitError(
+        f"Rate limited, retry after {retry_after}s",
+        retry_after=retry_after,
+        date_requested=requested_date,
+        url=url,
+    )
 
 
 class _DateAbsentFromIndex(NotFoundError):
@@ -98,15 +115,46 @@ class AsicResolver:
 
     def _load_index(self, requested_date: date) -> dict[date, list[dict[str, Any]]]:
         """Fetch, normalize, and index the ASIC JSON feed once per instance."""
+        index_url = self.base_url + self.INDEX_PATH
         try:
-            resp = self.session.get(
-                self.base_url + self.INDEX_PATH, timeout=self.timeout
-            )
+            resp = self.session.get(index_url, timeout=self.timeout)
+            status_code = getattr(resp, "status_code", None)
+            if isinstance(status_code, int):
+                if status_code == 429:
+                    raise _rate_limit_error_from_response(
+                        resp, requested_date, index_url
+                    )
+                if status_code == 404:
+                    raise NotFoundError(requested_date, url=index_url)
+                if status_code >= 400:
+                    raise FetchError(
+                        f"HTTP {status_code} fetching ASIC index {index_url}",
+                        date_requested=requested_date,
+                        url=index_url,
+                    )
             resp.raise_for_status()
             data = resp.json()
-        except Exception as e:
-            # If index fetch fails for any reason, treat as not found
-            raise NotFoundError(requested_date) from e
+        except (NotFoundError, RateLimitError):
+            raise
+        except FetchError:
+            raise
+        except ValueError as e:
+            # Malformed or non-JSON response (e.g., server without JSON index)
+            raise NotFoundError(requested_date, url=index_url) from e
+        except requests.RequestException as e:
+            err_resp = getattr(e, "response", None)
+            err_status = getattr(err_resp, "status_code", None)
+            if err_status == 404:
+                raise NotFoundError(requested_date, url=index_url) from e
+            if err_status == 429:
+                raise _rate_limit_error_from_response(
+                    err_resp, requested_date, index_url
+                ) from e
+            raise FetchError(
+                f"Failed to fetch ASIC index {index_url}: {e}",
+                date_requested=requested_date,
+                url=index_url,
+            ) from e
 
         if isinstance(data, list):
             entries: list[object] = data
@@ -189,8 +237,11 @@ class AsicResolver:
         for url in candidates:
             try:
                 r = self.session.head(url, timeout=self.timeout)
-                if r.status_code == 200:
+                status_code = getattr(r, "status_code", None)
+                if status_code == 200:
                     return url
+                if isinstance(status_code, int) and status_code == 429:
+                    raise _rate_limit_error_from_response(r, d, url)
             except requests.RequestException:
                 # Fall through to try other candidates
                 continue

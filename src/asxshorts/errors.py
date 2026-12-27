@@ -1,6 +1,36 @@
-"""Custom exceptions for asxshorts package."""
+"""Custom exceptions and error helpers for asxshorts package."""
 
-from datetime import date
+import math
+from datetime import UTC, date, datetime
+from email.utils import parsedate_to_datetime
+
+
+def parse_retry_after(raw_value: str | None) -> int:
+    """Parse an HTTP Retry-After header (integer seconds or RFC 9110 HTTP-date).
+
+    Args:
+        raw_value: Raw header value, or None if absent.
+
+    Returns:
+        Non-negative delay in seconds, defaulting to 60 if missing or invalid.
+    """
+    if raw_value is None:
+        return 60
+    value = raw_value.strip()
+    if not value:
+        return 60
+    try:
+        return max(0, int(value))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return 60
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=UTC)
+    delta = (target - datetime.now(UTC)).total_seconds()
+    return max(0, math.ceil(delta))
 
 
 class FetchError(Exception):
