@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Route CLI status output and diagnostics to `stderr` (with `--quiet`/`-q` suppression and `WARNING`/`ERROR` default logging levels), close `ShortsClient` sessions via `with` context managers across CLI commands, add `--timeout` and `--retries` options to `fetch`/`fetch-range`/`range`, and support `today`/`yesterday` relative dates in `fetch-range` and `range`.
 - Export `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` from top-level `asxshorts` and tighten `[tool.mypy]` checks (`disallow_untyped_defs`, `check_untyped_defs`, `no_implicit_optional`, `warn_redundant_casts`, `warn_unused_ignores`).
 
 - Add `CleanupResult` model, `dry_run` preview mode, and `ClientSettings.max_cache_age_days` fallback to `ShortsClient.cleanup_cache`, and expose `--dry-run` and exact count/byte summaries in `cleanup-cache` and `cache cleanup`.
