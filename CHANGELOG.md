@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Verify the built wheel in a clean environment with the README Python and CLI flows against five synthetic cached reports. Run `make smoke-wheel` to repeat the check locally.
+
 - Export `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` from top-level `asxshorts` and tighten `[tool.mypy]` checks (`disallow_untyped_defs`, `check_untyped_defs`, `no_implicit_optional`, `warn_redundant_casts`, `warn_unused_ignores`).
 
 - Add `CleanupResult` model, `dry_run` preview mode, and `ClientSettings.max_cache_age_days` fallback to `ShortsClient.cleanup_cache`, and expose `--dry-run` and exact count/byte summaries in `cleanup-cache` and `cache cleanup`.
