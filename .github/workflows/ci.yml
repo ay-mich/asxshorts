@@ -12,6 +12,7 @@ on:
       - 'requirements*.txt'
       - 'uv.lock'
       - 'Makefile'
+      - 'scripts/smoke_wheel.py'
       - '.github/workflows/ci.yml'
   pull_request:
     branches: [ main ]
@@ -64,3 +65,5 @@ jobs:
         run: |
           uv build
           uv run --no-sync twine check --strict dist/*
+      - name: Exercise the installed wheel offline
+        run: uv run --no-sync python scripts/smoke_wheel.py

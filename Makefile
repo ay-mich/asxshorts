@@ -1,5 +1,5 @@
 # Makefile for asxshorts package development
-.PHONY: help install deps deps-dev test lint format type-check security pre-commit docs build clean ci
+.PHONY: help install deps deps-dev test lint format type-check security pre-commit docs build smoke-wheel clean ci
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -47,9 +47,12 @@ docs: ## Generate API documentation with pdoc
 build: ## Build the package
 	uv build
 
+smoke-wheel: build ## Test the installed wheel against synthetic cached reports
+	uv run --no-sync python scripts/smoke_wheel.py
+
 # Clean
 clean: ## Clean build artifacts
 	rm -rf build/ dist/ *.egg-info/ .pytest_cache/ htmlcov/ coverage.xml .coverage site/ .mypy_cache/ .ruff_cache/
 
 # CI
-ci: deps deps-dev lint type-check security test build ## Run full CI pipeline
+ci: deps deps-dev lint type-check security test smoke-wheel ## Run full CI pipeline
