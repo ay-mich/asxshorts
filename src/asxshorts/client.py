@@ -323,6 +323,61 @@ class ShortsClient:
             records=record_models,
         )
 
+    def latest_available_date(self) -> date:
+        """Discover the most recent report date published by the active resolver.
+
+        Returns:
+            Most recent published report date.
+
+        Raises:
+            FetchError: If the active resolver does not support date discovery or
+                returns an invalid date value.
+            NotFoundError: If no published report dates are available.
+        """
+        latest_fn = getattr(self.resolver, "latest_date", None)
+        if callable(latest_fn):
+            latest = latest_fn()
+            if not isinstance(latest, date) or isinstance(latest, datetime):
+                raise FetchError(
+                    f"Active resolver {type(self.resolver).__name__} returned "
+                    f"invalid latest date: {latest!r}"
+                )
+            return latest
+
+        available_fn = getattr(self.resolver, "available_dates", None)
+        if callable(available_fn):
+            raw_dates = available_fn()
+            dates: list[date] = [
+                d
+                for d in raw_dates
+                if isinstance(d, date) and not isinstance(d, datetime)
+            ]
+            if not dates:
+                raise NotFoundError()
+            return max(dates)
+
+        resolver_name = type(self.resolver).__name__
+        raise FetchError(
+            f"Active resolver {resolver_name} does not support date discovery"
+        )
+
+    def fetch_latest(self, *, force: bool = False) -> FetchResult:
+        """Discover and fetch the most recently published short selling report.
+
+        Args:
+            force: If True, bypass cache and fetch fresh data.
+
+        Returns:
+            FetchResult containing the data and metadata for the latest report.
+
+        Raises:
+            FetchError: If the active resolver does not support date discovery or
+                fetching fails.
+            NotFoundError: If no published report dates are available.
+        """
+        latest_date = self.latest_available_date()
+        return self.fetch_day(latest_date, force=force)
+
     def fetch_range(
         self, start_date: date, end_date: date, *, force: bool = False
     ) -> RangeResult:

@@ -70,7 +70,8 @@ def _write_json(data: dict[str, Any], output: Path | None) -> None:
 @app.command()
 def fetch(
     date_str: str = typer.Argument(
-        ..., help="Date to fetch (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+        ...,
+        help="Date to fetch (YYYY-MM-DD, 'today', 'yesterday' in Sydney, or 'latest')",
     ),
     output: Path | None = typer.Option(
         None, "--output", "-o", help="Output file path (JSON format)"
@@ -85,20 +86,23 @@ def fetch(
         False, "--verbose", "-v", help="Enable verbose logging"
     ),
 ) -> None:
-    """Fetch short selling data for a specific date."""
+    """Fetch short selling data for a specific date or the latest published report."""
     setup_logging(verbose)
 
     # Parse date
-    try:
-        if date_str.lower() == "today":
-            target_date = asx_today()
-        elif date_str.lower() == "yesterday":
-            target_date = asx_today() - timedelta(days=1)
-        else:
-            target_date = parse_date(date_str).date()
-    except ValueError as e:
-        typer.echo(f"Error: Invalid date format '{date_str}': {e}", err=True)
-        raise typer.Exit(1) from e
+    is_latest = date_str.lower() == "latest"
+    target_date: date | None = None
+    if not is_latest:
+        try:
+            if date_str.lower() == "today":
+                target_date = asx_today()
+            elif date_str.lower() == "yesterday":
+                target_date = asx_today() - timedelta(days=1)
+            else:
+                target_date = parse_date(date_str).date()
+        except ValueError as e:
+            typer.echo(f"Error: Invalid date format '{date_str}': {e}", err=True)
+            raise typer.Exit(1) from e
 
     # Create client
     settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
@@ -106,8 +110,14 @@ def fetch(
 
     try:
         # Fetch data
-        typer.echo(f"Fetching data for {target_date}...")
-        result = client.fetch_day(target_date, force=force)
+        if target_date is None:
+            typer.echo("Discovering latest published report...", err=True)
+            result = client.fetch_latest(force=force)
+            target_date = result.fetch_date
+            typer.echo(f"Latest published report date: {target_date}", err=True)
+        else:
+            typer.echo(f"Fetching data for {target_date}...")
+            result = client.fetch_day(target_date, force=force)
 
         cache_status = " (cached)" if result.from_cache else ""
         typer.echo(
@@ -125,15 +135,20 @@ def fetch(
         _write_json(output_data, output)
 
     except NotFoundError as e:
-        typer.echo(f"✗ No data found for {target_date}", err=True)
-        # Provide helpful context for recent dates or weekends
-        if _within_publish_lag(target_date, client.settings.publish_lag_days):
-            typer.echo(
-                "Note: ASIC typically publishes short-selling data with a 5 - 7 day lag.",
-                err=True,
-            )
-        elif _is_weekend(target_date):
-            typer.echo("Note: Data is generally not published on weekends.", err=True)
+        if target_date is not None:
+            typer.echo(f"✗ No data found for {target_date}", err=True)
+            # Provide helpful context for recent dates or weekends
+            if _within_publish_lag(target_date, client.settings.publish_lag_days):
+                typer.echo(
+                    "Note: ASIC typically publishes short-selling data with a 5 - 7 day lag.",
+                    err=True,
+                )
+            elif _is_weekend(target_date):
+                typer.echo(
+                    "Note: Data is generally not published on weekends.", err=True
+                )
+        else:
+            typer.echo(f"✗ No published reports found: {e}", err=True)
         raise typer.Exit(1) from e
     except FetchError as e:
         typer.echo(f"✗ Fetch failed: {e}", err=True)

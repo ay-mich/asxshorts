@@ -96,7 +96,9 @@ class AsicResolver:
         self._index_cache: dict[date, list[dict[str, Any]]] | None = None
         self._can_confirm_absence = False
 
-    def _load_index(self, requested_date: date) -> dict[date, list[dict[str, Any]]]:
+    def _load_index(
+        self, requested_date: date | None = None
+    ) -> dict[date, list[dict[str, Any]]]:
         """Fetch, normalize, and index the ASIC JSON feed once per instance."""
         try:
             resp = self.session.get(
@@ -106,7 +108,12 @@ class AsicResolver:
             data = resp.json()
         except Exception as e:
             # If index fetch fails for any reason, treat as not found
-            raise NotFoundError(requested_date) from e
+            raise NotFoundError(
+                requested_date,
+                url=(
+                    self.base_url + self.INDEX_PATH if requested_date is None else None
+                ),
+            ) from e
 
         if isinstance(data, list):
             entries: list[object] = data
@@ -159,6 +166,34 @@ class AsicResolver:
             return None
         fname = f"RR{date_str_yyyymmdd}-{version_text.zfill(2)}-SSDailyAggShortPos.csv"
         return self.base_url + self.CSV_DIR + fname
+
+    def available_dates(self) -> list[date]:
+        """Return sorted unique report dates available in the ASIC JSON index.
+
+        Returns:
+            Sorted list of unique report dates from the ASIC index.
+
+        Raises:
+            NotFoundError: If the ASIC JSON index cannot be fetched or parsed.
+        """
+        index = self._index_cache
+        if index is None:
+            index = self._load_index()
+        return sorted(index.keys())
+
+    def latest_date(self) -> date:
+        """Return the most recent report date available in the ASIC JSON index.
+
+        Returns:
+            Most recent date present in the ASIC JSON index.
+
+        Raises:
+            NotFoundError: If the index is empty or cannot be fetched.
+        """
+        dates = self.available_dates()
+        if not dates:
+            raise NotFoundError(url=self.base_url + self.INDEX_PATH)
+        return dates[-1]
 
     def url_for(self, d: date) -> str:
         """Resolve URL for given date via ASIC JSON index."""
@@ -353,6 +388,28 @@ class CompositeResolver:
             self.session,
             timeout=default_timeout,
         )
+
+    def available_dates(self) -> list[date]:
+        """Return sorted unique report dates discovered from the ASIC index.
+
+        Returns:
+            Sorted list of unique report dates from the ASIC index.
+
+        Raises:
+            NotFoundError: If the ASIC JSON index cannot be fetched or parsed.
+        """
+        return self.asic.available_dates()
+
+    def latest_date(self) -> date:
+        """Return the most recent report date discovered from the ASIC index.
+
+        Returns:
+            Most recent date present in the ASIC JSON index.
+
+        Raises:
+            NotFoundError: If the ASIC index is empty or cannot be fetched.
+        """
+        return self.asic.latest_date()
 
     def url_for(self, d: date) -> str:
         """Resolve URL by trying ASIC index first, then default heuristics.

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 from typer.testing import CliRunner
 
 from asxshorts.cli import app, setup_logging
-from asxshorts.errors import CacheError, NotFoundError
+from asxshorts.errors import CacheError, FetchError, NotFoundError
 from asxshorts.models import (
     CacheStats,
     CleanupResult,
@@ -148,6 +148,61 @@ class TestFetchCommand:
 
         assert result.exit_code == 0
         mock_client.fetch_day.assert_called_once_with(self.test_date, force=True)
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_latest_success(self, mock_client_class):
+        """Test fetch with 'latest' keyword resolves date and reports it on stderr."""
+        mock_client = Mock()
+        mock_client.fetch_latest.return_value = self.sample_fetch_result
+        mock_client_class.return_value = mock_client
+
+        result = self.runner.invoke(app, ["fetch", "latest"])
+
+        assert result.exit_code == 0
+        mock_client.fetch_latest.assert_called_once_with(force=False)
+        assert "2023-12-15" in result.stderr
+        assert "Found 1 records for 2023-12-15" in result.stdout
+        assert '"date": "2023-12-15"' in result.stdout
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_latest_with_force_and_output(self, mock_client_class):
+        """Test fetch latest supports --force and --output."""
+        mock_client = Mock()
+        mock_client.fetch_latest.return_value = self.sample_fetch_result
+        mock_client_class.return_value = mock_client
+
+        with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".json") as f:
+            output_path = f.name
+
+        result = self.runner.invoke(
+            app, ["fetch", "latest", "--force", "--output", output_path]
+        )
+
+        assert result.exit_code == 0
+        mock_client.fetch_latest.assert_called_once_with(force=True)
+        assert "2023-12-15" in result.stderr
+        with open(output_path) as f:
+            data = json.load(f)
+            assert data["date"] == "2023-12-15"
+            assert data["record_count"] == 1
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_latest_errors(self, mock_client_class):
+        """Test fetch latest surfaces NotFoundError and FetchError cleanly on stderr."""
+        mock_client = Mock()
+        mock_client.fetch_latest.side_effect = NotFoundError()
+        mock_client_class.return_value = mock_client
+
+        not_found = self.runner.invoke(app, ["fetch", "latest"])
+        assert not_found.exit_code == 1
+        assert "No published reports found" in not_found.stderr
+
+        mock_client.fetch_latest.side_effect = FetchError(
+            "Active resolver DefaultResolver does not support date discovery"
+        )
+        unsupported = self.runner.invoke(app, ["fetch", "latest"])
+        assert unsupported.exit_code == 1
+        assert "does not support date discovery" in unsupported.stderr
 
 
 class TestFetchRangeCommand:

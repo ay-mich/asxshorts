@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add `available_dates()` and `latest_date()` to `AsicResolver` and `CompositeResolver`, `ShortsClient.latest_available_date()` and `ShortsClient.fetch_latest()`, and `asxshorts fetch latest` to discover and fetch the newest published ASIC report.
 - Export `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` from top-level `asxshorts` and tighten `[tool.mypy]` checks (`disallow_untyped_defs`, `check_untyped_defs`, `no_implicit_optional`, `warn_redundant_casts`, `warn_unused_ignores`).
 
 - Add `CleanupResult` model, `dry_run` preview mode, and `ClientSettings.max_cache_age_days` fallback to `ShortsClient.cleanup_cache`, and expose `--dry-run` and exact count/byte summaries in `cleanup-cache` and `cache cleanup`.
