@@ -3,6 +3,7 @@
 import json
 import logging
 import math
+import shlex
 import traceback
 from datetime import date, datetime, timedelta
 from importlib.metadata import version as get_version
@@ -15,7 +16,12 @@ from dateutil.parser import parse as parse_date
 
 from .client import ShortsClient
 from .errors import CacheError, FetchError, NotFoundError
-from .models import ClientSettings
+from .models import (
+    ClientSettings,
+    MissingDateInfo,
+    MissingDateReason,
+    RangeResult,
+)
 
 if TYPE_CHECKING:
     from .models import CleanupResult
@@ -33,6 +39,73 @@ def _within_publish_lag(d: date, lag_days: int) -> bool:
 
 def _is_weekend(d: date) -> bool:
     return d.weekday() >= 5
+
+
+def _resolve_missing_dates(
+    result: RangeResult, publish_lag_days: int
+) -> list[MissingDateInfo]:
+    """Return structured missing-date entries, falling back for legacy RangeResult."""
+    if result.missing_dates:
+        return list(result.missing_dates)
+    items: list[MissingDateInfo] = []
+    for missing_date in result.failed_dates:
+        if _is_weekend(missing_date):
+            reason = MissingDateReason.WEEKEND
+            detail: str | None = (
+                "Weekend; ASIC does not publish short-selling reports on weekends"
+            )
+        elif _within_publish_lag(missing_date, publish_lag_days):
+            reason = MissingDateReason.PENDING_PUBLICATION
+            detail = (
+                f"Within ASIC's {publish_lag_days}-day publication lag window "
+                "(not yet published)"
+            )
+        else:
+            reason = MissingDateReason.UNKNOWN
+            detail = None
+        items.append(MissingDateInfo(date=missing_date, reason=reason, detail=detail))
+    return items
+
+
+def _format_retry_command(
+    dates: list[date],
+    *,
+    cache_dir: str | None = None,
+    force: bool = False,
+) -> str | None:
+    """Build a copy-pasteable CLI command to retry transient failed dates."""
+    if not dates:
+        return None
+
+    unique_sorted = sorted(set(dates))
+    runs: list[tuple[date, date]] = []
+    run_start = unique_sorted[0]
+    run_end = unique_sorted[0]
+    for current in unique_sorted[1:]:
+        if current == run_end + timedelta(days=1):
+            run_end = current
+        else:
+            runs.append((run_start, run_end))
+            run_start = current
+            run_end = current
+    runs.append((run_start, run_end))
+
+    extra_flags: list[str] = []
+    if cache_dir:
+        extra_flags.extend(["--cache-dir", shlex.quote(cache_dir)])
+    if force:
+        extra_flags.append("--force")
+    suffix = f" {' '.join(extra_flags)}" if extra_flags else ""
+
+    commands: list[str] = []
+    for start, end in runs:
+        if start == end:
+            commands.append(f"asxshorts fetch {start.isoformat()}{suffix}")
+        else:
+            commands.append(
+                f"asxshorts fetch-range {start.isoformat()} {end.isoformat()}{suffix}"
+            )
+    return " && ".join(commands)
 
 
 app = typer.Typer(
@@ -275,28 +348,28 @@ def fetch_range(
                 f"✓ Found {result.total_records} total records across {len(result.successful_dates)} dates",
                 quiet=quiet,
             )
-            if result.failed_dates:
+            missing_items = _resolve_missing_dates(
+                result, client.settings.publish_lag_days
+            )
+            if missing_items:
                 _echo_status(
-                    f"⚠ Failed to fetch data for {len(result.failed_dates)} dates: {result.failed_dates}",
-                    quiet=quiet,
+                    f"⚠ Missing data for {len(missing_items)} date(s):", quiet=quiet
                 )
-                # Summarize likely reasons for missing dates
-                lag_dates = [
-                    d
-                    for d in result.failed_dates
-                    if _within_publish_lag(d, client.settings.publish_lag_days)
+                for item in missing_items:
+                    detail_suffix = f" ({item.detail})" if item.detail else ""
+                    _echo_status(
+                        f"  - {item.date.isoformat()}: {item.reason}{detail_suffix}",
+                        quiet=quiet,
+                    )
+
+                transient_dates = [
+                    item.date for item in missing_items if item.retryable
                 ]
-                weekend_dates = [d for d in result.failed_dates if _is_weekend(d)]
-                if lag_dates:
-                    _echo_status(
-                        f"Note: {len(lag_dates)} date(s) fall within ASIC's typical 5 - 7 day publish lag.",
-                        quiet=quiet,
-                    )
-                if weekend_dates:
-                    _echo_status(
-                        f"Note: {len(weekend_dates)} date(s) are weekends; data may not be published.",
-                        quiet=quiet,
-                    )
+                retry_cmd = _format_retry_command(
+                    transient_dates, cache_dir=cache_dir, force=force
+                )
+                if retry_cmd:
+                    _echo_status(f"Retry transient failures: {retry_cmd}", quiet=quiet)
 
             # Convert to JSON-serializable format
             all_records = []
@@ -312,6 +385,9 @@ def fetch_range(
                 "total_records": result.total_records,
                 "successful_dates": [d.isoformat() for d in result.successful_dates],
                 "failed_dates": [d.isoformat() for d in result.failed_dates],
+                "missing_dates": [
+                    item.model_dump(mode="json") for item in missing_items
+                ],
                 "records": all_records,
             }
 

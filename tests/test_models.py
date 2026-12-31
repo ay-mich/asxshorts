@@ -12,6 +12,8 @@ from asxshorts.models import (
     CacheStats,
     ClientSettings,
     FetchResult,
+    MissingDateInfo,
+    MissingDateReason,
     RangeResult,
     ShortRecord,
     _platform_default_cache_dir,
@@ -462,6 +464,62 @@ class TestRangeResult:
         )
         assert full.success_rate == 100.0
         assert len(full) == 2
+
+    def test_missing_dates_and_transient_failed_dates(self):
+        """Test MissingDateInfo, missing_dates, and transient_failed_dates helper."""
+        missing = [
+            MissingDateInfo(date=date(2024, 1, 13), reason=MissingDateReason.WEEKEND),
+            MissingDateInfo(
+                date=date(2024, 1, 15),
+                reason=MissingDateReason.RATE_LIMITED,
+                detail="Rate limited, retry after 30s",
+            ),
+            MissingDateInfo(
+                date=date(2024, 1, 16),
+                reason=MissingDateReason.REQUEST_ERROR,
+                detail="Timeout",
+            ),
+            MissingDateInfo(
+                date=date(2024, 1, 17),
+                reason=MissingDateReason.PARSE_ERROR,
+                detail="Invalid CSV",
+            ),
+            MissingDateInfo(
+                date=date(2024, 1, 18),
+                reason=MissingDateReason.PENDING_PUBLICATION,
+            ),
+            MissingDateInfo(date=date(2024, 1, 19), reason=MissingDateReason.UNKNOWN),
+        ]
+        result = RangeResult(
+            start_date=date(2024, 1, 13),
+            end_date=date(2024, 1, 19),
+            total_records=0,
+            failed_dates=[item.date for item in missing],
+            missing_dates=missing,
+            total_fetch_time_ms=10.0,
+        )
+
+        assert [item.retryable for item in result.missing_dates] == [
+            False,
+            True,
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert result.transient_failed_dates == [
+            date(2024, 1, 15),
+            date(2024, 1, 16),
+        ]
+        assert result.failed_dates == [item.date for item in missing]
+
+        dumped = result.model_dump(mode="json")
+        assert dumped["missing_dates"][1] == {
+            "date": "2024-01-15",
+            "reason": "rate_limited",
+            "detail": "Rate limited, retry after 30s",
+            "retryable": True,
+        }
 
 
 class TestPlatformDefaultCacheDir:

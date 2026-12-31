@@ -14,6 +14,8 @@ from .models import (
     CacheStats,
     ClientSettings,
     FetchResult,
+    MissingDateInfo,
+    MissingDateReason,
     RangeResult,
     ShortRecord,
 )
@@ -38,6 +40,8 @@ __all__ = [
     "ShortRecord",
     "ClientSettings",
     "FetchResult",
+    "MissingDateInfo",
+    "MissingDateReason",
     "RangeResult",
     "CacheStats",
     "FetchError",
