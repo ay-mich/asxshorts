@@ -9,7 +9,13 @@ from typer.testing import CliRunner
 
 from asxshorts.cli import _within_publish_lag, app
 from asxshorts.errors import FetchError, NotFoundError
-from asxshorts.models import CleanupResult, FetchResult, RangeResult
+from asxshorts.models import (
+    CleanupResult,
+    FetchResult,
+    MissingDateInfo,
+    MissingDateReason,
+    RangeResult,
+)
 
 
 @pytest.fixture
@@ -552,3 +558,158 @@ def test_fetch_not_found_weekend_and_publish_lag_notes(runner):
         recent_result = runner.invoke(app, ["fetch", "today"])
         assert recent_result.exit_code == 1
         assert "5 - 7 day lag" in recent_result.stderr
+
+
+def test_fetch_range_prints_missing_reasons_json_and_retry_command(runner, tmp_path):
+    """fetch-range/range prints per-date reasons, includes missing_dates in JSON, and prints retry command."""
+    output_file = tmp_path / "range.json"
+    range_result = RangeResult(
+        start_date=date(2024, 1, 13),
+        end_date=date(2024, 1, 19),
+        total_records=1,
+        successful_dates=[date(2024, 1, 15)],
+        failed_dates=[
+            date(2024, 1, 13),
+            date(2024, 1, 14),
+            date(2024, 1, 16),
+            date(2024, 1, 17),
+            date(2024, 1, 19),
+        ],
+        missing_dates=[
+            MissingDateInfo(date=date(2024, 1, 13), reason=MissingDateReason.WEEKEND),
+            MissingDateInfo(date=date(2024, 1, 14), reason=MissingDateReason.WEEKEND),
+            MissingDateInfo(
+                date=date(2024, 1, 16),
+                reason=MissingDateReason.RATE_LIMITED,
+                detail="Rate limited, retry after 30s",
+            ),
+            MissingDateInfo(
+                date=date(2024, 1, 17),
+                reason=MissingDateReason.REQUEST_ERROR,
+                detail="Timeout",
+            ),
+            MissingDateInfo(
+                date=date(2024, 1, 19),
+                reason=MissingDateReason.REQUEST_ERROR,
+                detail="503",
+            ),
+        ],
+        total_fetch_time_ms=120.0,
+        results={},
+    )
+
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client.settings.publish_lag_days = 7
+        mock_client.fetch_range.return_value = range_result
+        mock_client_class.return_value = mock_client
+
+        result = runner.invoke(
+            app,
+            [
+                "range",
+                "2024-01-13",
+                "2024-01-19",
+                "--cache-dir",
+                "/tmp/my cache",
+                "--force",
+                "--output",
+                str(output_file),
+            ],
+        )
+
+    assert result.exit_code == 0
+    assert "Missing data for 5 date(s):" in result.stdout
+    assert "2024-01-13: weekend" in result.stdout
+    assert "2024-01-16: rate_limited (Rate limited, retry after 30s)" in result.stdout
+    assert "2024-01-17: request_error (Timeout)" in result.stdout
+    assert (
+        "Retry transient failures: "
+        "asxshorts fetch-range 2024-01-16 2024-01-17 --cache-dir '/tmp/my cache' --force "
+        "&& asxshorts fetch 2024-01-19 --cache-dir '/tmp/my cache' --force"
+    ) in result.stdout
+
+    payload = json.loads(output_file.read_text(encoding="utf-8"))
+    assert payload["failed_dates"] == [
+        "2024-01-13",
+        "2024-01-14",
+        "2024-01-16",
+        "2024-01-17",
+        "2024-01-19",
+    ]
+    assert [item["reason"] for item in payload["missing_dates"]] == [
+        "weekend",
+        "weekend",
+        "rate_limited",
+        "request_error",
+        "request_error",
+    ]
+    assert [item["retryable"] for item in payload["missing_dates"]] == [
+        False,
+        False,
+        True,
+        True,
+        True,
+    ]
+
+
+def test_fetch_range_omits_retry_command_when_no_transient_failures(runner):
+    """Non-transient missing dates do not emit a retry command."""
+    range_result = RangeResult(
+        start_date=date(2024, 1, 13),
+        end_date=date(2024, 1, 14),
+        total_records=0,
+        successful_dates=[],
+        failed_dates=[date(2024, 1, 13), date(2024, 1, 14)],
+        missing_dates=[
+            MissingDateInfo(date=date(2024, 1, 13), reason=MissingDateReason.WEEKEND),
+            MissingDateInfo(date=date(2024, 1, 14), reason=MissingDateReason.UNKNOWN),
+        ],
+        total_fetch_time_ms=10.0,
+        results={},
+    )
+
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client.settings.publish_lag_days = 7
+        mock_client.fetch_range.return_value = range_result
+        mock_client_class.return_value = mock_client
+
+        result = runner.invoke(app, ["fetch-range", "2024-01-13", "2024-01-14"])
+
+    assert result.exit_code == 0
+    assert "2024-01-13: weekend" in result.stdout
+    assert "2024-01-14: unknown" in result.stdout
+    assert "Retry transient failures:" not in result.stdout
+
+
+def test_fetch_range_legacy_failed_dates_fallback(runner, sydney_today):
+    """RangeResult with only failed_dates still prints structured reasons."""
+    weekend = date(2024, 1, 6)
+    historical = date(2024, 1, 1)
+    recent = sydney_today
+    range_result = RangeResult(
+        start_date=historical,
+        end_date=recent,
+        total_records=0,
+        successful_dates=[],
+        failed_dates=[historical, weekend, recent],
+        total_fetch_time_ms=10.0,
+        results={},
+    )
+
+    with patch("asxshorts.cli.ShortsClient") as mock_client_class:
+        mock_client = Mock()
+        mock_client.settings.publish_lag_days = 7
+        mock_client.fetch_range.return_value = range_result
+        mock_client_class.return_value = mock_client
+
+        result = runner.invoke(
+            app, ["fetch-range", historical.isoformat(), recent.isoformat()]
+        )
+
+    assert result.exit_code == 0
+    assert f"{historical.isoformat()}: unknown" in result.stdout
+    assert f"{weekend.isoformat()}: weekend" in result.stdout
+    assert f"{recent.isoformat()}: pending_publication" in result.stdout
+    assert "Retry transient failures:" not in result.stdout

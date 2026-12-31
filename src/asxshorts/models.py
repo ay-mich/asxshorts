@@ -4,10 +4,19 @@ import math
 import os
 import platform
 from datetime import date
+from datetime import date as DateType
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -281,6 +290,45 @@ class FetchResult(BaseModel):
     model_config = ConfigDict(validate_assignment=True)
 
 
+class MissingDateReason(StrEnum):
+    """Structured reason explaining why a date in a range has no data."""
+
+    WEEKEND = "weekend"
+    PENDING_PUBLICATION = "pending_publication"
+    RATE_LIMITED = "rate_limited"
+    REQUEST_ERROR = "request_error"
+    PARSE_ERROR = "parse_error"
+    UNKNOWN = "unknown"
+
+
+TRANSIENT_MISSING_REASONS = frozenset(
+    {
+        MissingDateReason.RATE_LIMITED,
+        MissingDateReason.REQUEST_ERROR,
+    }
+)
+
+
+class MissingDateInfo(BaseModel):
+    """Structured explanation for a missing date in a range fetch."""
+
+    date: DateType = Field(..., description="Date that had no data")
+    reason: MissingDateReason = Field(
+        ..., description="Structured reason for the missing date"
+    )
+    detail: str | None = Field(
+        default=None, description="Optional diagnostic detail or error message"
+    )
+
+    model_config = ConfigDict(validate_assignment=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def retryable(self) -> bool:
+        """Whether this missing date reflects a transient, retryable failure."""
+        return self.reason in TRANSIENT_MISSING_REASONS
+
+
 class RangeResult(BaseModel):
     """Model for date range fetch results."""
 
@@ -292,6 +340,10 @@ class RangeResult(BaseModel):
     )
     failed_dates: list[date] = Field(
         default_factory=list, description="Dates that failed to fetch"
+    )
+    missing_dates: list[MissingDateInfo] = Field(
+        default_factory=list,
+        description="Structured per-date reasons for dates without data",
     )
     total_fetch_time_ms: float = Field(
         ..., ge=0, description="Total fetch time in milliseconds"
@@ -306,6 +358,11 @@ class RangeResult(BaseModel):
         if self.start_date > self.end_date:
             raise ValueError("start_date must be <= end_date")
         return self
+
+    @property
+    def transient_failed_dates(self) -> list[date]:
+        """Return dates that failed due to transient, retryable errors."""
+        return [item.date for item in self.missing_dates if item.retryable]
 
     @property
     def success_rate(self) -> float:
