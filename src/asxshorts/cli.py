@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import shlex
 import traceback
 from datetime import date, datetime, timedelta
@@ -119,9 +120,19 @@ app.add_typer(cache_app, name="cache")
 
 
 # Global options
-def setup_logging(verbose: bool = False) -> None:
-    """Setup logging configuration."""
-    level = logging.DEBUG if verbose else logging.INFO
+def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
+    """Configure root logging for CLI invocations.
+
+    Args:
+        verbose: Enable DEBUG logging when True (unless ``quiet`` is set).
+        quiet: Restrict logging to ERROR level when True.
+    """
+    if quiet:
+        level = logging.ERROR
+    elif verbose:
+        level = logging.DEBUG
+    else:
+        level = logging.WARNING
     logging.basicConfig(
         level=level,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -129,7 +140,57 @@ def setup_logging(verbose: bool = False) -> None:
     )
 
 
-def _write_json(data: dict[str, Any], output: Path | None) -> None:
+def _echo_status(message: str, *, quiet: bool = False) -> None:
+    """Emit non-error diagnostic output to stderr unless suppressed."""
+    if not quiet:
+        typer.echo(message, err=True)
+
+
+def _parse_cli_date(date_str: str) -> date:
+    """Parse a CLI date argument ('today', 'yesterday', or a date string).
+
+    Args:
+        date_str: Date string or relative Sydney market keyword.
+
+    Returns:
+        Parsed calendar date.
+
+    Raises:
+        ValueError: If the string cannot be parsed as a valid date.
+    """
+    normalized = date_str.strip().lower()
+    if normalized == "today":
+        return asx_today()
+    if normalized == "yesterday":
+        return asx_today() - timedelta(days=1)
+    return parse_date(date_str).date()
+
+
+def _build_client_settings(
+    cache_dir: str | None = None,
+    timeout: float | None = None,
+    retries: int | None = None,
+) -> ClientSettings:
+    """Construct ClientSettings from optional CLI overrides."""
+    if timeout is not None and (
+        not math.isfinite(timeout) or timeout <= 0 or timeout > 300
+    ):
+        typer.echo("Error: --timeout must be > 0 and <= 300 seconds", err=True)
+        raise typer.Exit(1)
+
+    kwargs: dict[str, Any] = {}
+    if cache_dir:
+        kwargs["cache_dir"] = cache_dir
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    if retries is not None:
+        kwargs["retries"] = retries
+    return ClientSettings(**kwargs)
+
+
+def _write_json(
+    data: dict[str, Any], output: Path | None, *, quiet: bool = False
+) -> None:
     """Serialize command results consistently to a file or stdout."""
     if output is None:
         typer.echo(json.dumps(data, indent=2, default=str))
@@ -137,7 +198,7 @@ def _write_json(data: dict[str, Any], output: Path | None) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2, default=str)
-    typer.echo(f"✓ Saved to {output}")
+    _echo_status(f"✓ Saved to {output}", quiet=quiet)
 
 
 @app.command()
@@ -154,74 +215,87 @@ def fetch(
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="Custom cache directory"
     ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Request timeout in seconds (0 < timeout <= 300)"
+    ),
+    retries: int | None = typer.Option(
+        None, "--retries", min=0, max=10, help="Number of retry attempts (0-10)"
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable verbose logging"
     ),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Suppress non-error status and log output"
+    ),
 ) -> None:
     """Fetch short selling data for a specific date."""
-    setup_logging(verbose)
+    setup_logging(verbose=verbose, quiet=quiet)
 
     # Parse date
     try:
-        if date_str.lower() == "today":
-            target_date = asx_today()
-        elif date_str.lower() == "yesterday":
-            target_date = asx_today() - timedelta(days=1)
-        else:
-            target_date = parse_date(date_str).date()
+        target_date = _parse_cli_date(date_str)
     except ValueError as e:
         typer.echo(f"Error: Invalid date format '{date_str}': {e}", err=True)
         raise typer.Exit(1) from e
 
     # Create client
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
+    settings = _build_client_settings(
+        cache_dir=cache_dir, timeout=timeout, retries=retries
+    )
 
-    try:
-        # Fetch data
-        typer.echo(f"Fetching data for {target_date}...")
-        result = client.fetch_day(target_date, force=force)
+    with ShortsClient(settings=settings) as client:
+        try:
+            # Fetch data
+            _echo_status(f"Fetching data for {target_date}...", quiet=quiet)
+            result = client.fetch_day(target_date, force=force)
 
-        cache_status = " (cached)" if result.from_cache else ""
-        typer.echo(
-            f"✓ Found {result.record_count} records for {target_date}{cache_status}"
-        )
-
-        # Convert to JSON-serializable format
-        output_data = {
-            "date": target_date.isoformat(),
-            "record_count": result.record_count,
-            "from_cache": result.from_cache,
-            "records": [record.model_dump() for record in result.records],
-        }
-
-        _write_json(output_data, output)
-
-    except NotFoundError as e:
-        typer.echo(f"✗ No data found for {target_date}", err=True)
-        # Provide helpful context for recent dates or weekends
-        if _within_publish_lag(target_date, client.settings.publish_lag_days):
-            typer.echo(
-                "Note: ASIC typically publishes short-selling data with a 5 - 7 day lag.",
-                err=True,
+            cache_status = " (cached)" if result.from_cache else ""
+            _echo_status(
+                f"✓ Found {result.record_count} records for {target_date}{cache_status}",
+                quiet=quiet,
             )
-        elif _is_weekend(target_date):
-            typer.echo("Note: Data is generally not published on weekends.", err=True)
-        raise typer.Exit(1) from e
-    except FetchError as e:
-        typer.echo(f"✗ Fetch failed: {e}", err=True)
-        raise typer.Exit(1) from e
-    except Exception as e:
-        typer.echo(f"✗ Unexpected error: {e}", err=True)
-        if verbose:
-            traceback.print_exc()
-        raise typer.Exit(1) from e
+
+            # Convert to JSON-serializable format
+            output_data = {
+                "date": target_date.isoformat(),
+                "record_count": result.record_count,
+                "from_cache": result.from_cache,
+                "records": [record.model_dump() for record in result.records],
+            }
+
+            _write_json(output_data, output, quiet=quiet)
+
+        except NotFoundError as e:
+            typer.echo(f"✗ No data found for {target_date}", err=True)
+            # Provide helpful context for recent dates or weekends
+            if _within_publish_lag(target_date, client.settings.publish_lag_days):
+                typer.echo(
+                    "Note: ASIC typically publishes short-selling data with a 5 - 7 day lag.",
+                    err=True,
+                )
+            elif _is_weekend(target_date):
+                typer.echo(
+                    "Note: Data is generally not published on weekends.", err=True
+                )
+            raise typer.Exit(1) from e
+        except FetchError as e:
+            typer.echo(f"✗ Fetch failed: {e}", err=True)
+            raise typer.Exit(1) from e
+        except Exception as e:
+            typer.echo(f"✗ Unexpected error: {e}", err=True)
+            if verbose:
+                traceback.print_exc()
+            raise typer.Exit(1) from e
 
 
 @app.command()
 def fetch_range(
-    start_date: str = typer.Argument(..., help="Start date (YYYY-MM-DD format)"),
-    end_date: str = typer.Argument(..., help="End date (YYYY-MM-DD format)"),
+    start_date: str = typer.Argument(
+        ..., help="Start date (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+    ),
+    end_date: str = typer.Argument(
+        ..., help="End date (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+    ),
     output: Path | None = typer.Option(
         None, "--output", "-o", help="Output file path (JSON format)"
     ),
@@ -231,17 +305,26 @@ def fetch_range(
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="Custom cache directory"
     ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Request timeout in seconds (0 < timeout <= 300)"
+    ),
+    retries: int | None = typer.Option(
+        None, "--retries", min=0, max=10, help="Number of retry attempts (0-10)"
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable verbose logging"
     ),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Suppress non-error status and log output"
+    ),
 ) -> None:
     """Fetch short selling data for a date range."""
-    setup_logging(verbose)
+    setup_logging(verbose=verbose, quiet=quiet)
 
     # Parse dates
     try:
-        start = parse_date(start_date).date()
-        end = parse_date(end_date).date()
+        start = _parse_cli_date(start_date)
+        end = _parse_cli_date(end_date)
     except ValueError as e:
         typer.echo(f"Error: Invalid date format: {e}", err=True)
         raise typer.Exit(1) from e
@@ -251,66 +334,84 @@ def fetch_range(
         raise typer.Exit(1)
 
     # Create client
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
+    settings = _build_client_settings(
+        cache_dir=cache_dir, timeout=timeout, retries=retries
+    )
 
-    try:
-        # Fetch data
-        typer.echo(f"Fetching data from {start} to {end}...")
-        result = client.fetch_range(start, end, force=force)
+    with ShortsClient(settings=settings) as client:
+        try:
+            # Fetch data
+            _echo_status(f"Fetching data from {start} to {end}...", quiet=quiet)
+            result = client.fetch_range(start, end, force=force)
 
-        typer.echo(
-            f"✓ Found {result.total_records} total records across {len(result.successful_dates)} dates"
-        )
-        missing_items = _resolve_missing_dates(result, client.settings.publish_lag_days)
-        if missing_items:
-            typer.echo(f"⚠ Missing data for {len(missing_items)} date(s):")
-            for item in missing_items:
-                detail_suffix = f" ({item.detail})" if item.detail else ""
-                typer.echo(f"  - {item.date.isoformat()}: {item.reason}{detail_suffix}")
-
-            transient_dates = [item.date for item in missing_items if item.retryable]
-            retry_cmd = _format_retry_command(
-                transient_dates, cache_dir=cache_dir, force=force
+            _echo_status(
+                f"✓ Found {result.total_records} total records across {len(result.successful_dates)} dates",
+                quiet=quiet,
             )
-            if retry_cmd:
-                typer.echo(f"Retry transient failures: {retry_cmd}")
+            missing_items = _resolve_missing_dates(
+                result, client.settings.publish_lag_days
+            )
+            if missing_items:
+                _echo_status(
+                    f"⚠ Missing data for {len(missing_items)} date(s):", quiet=quiet
+                )
+                for item in missing_items:
+                    detail_suffix = f" ({item.detail})" if item.detail else ""
+                    _echo_status(
+                        f"  - {item.date.isoformat()}: {item.reason}{detail_suffix}",
+                        quiet=quiet,
+                    )
 
-        # Convert to JSON-serializable format
-        all_records = []
-        for report_date, fetch_result in result.results.items():
-            for record in fetch_result.records:
-                record_dict = record.model_dump()
-                record_dict["date"] = report_date.isoformat()
-                all_records.append(record_dict)
+                transient_dates = [
+                    item.date for item in missing_items if item.retryable
+                ]
+                retry_cmd = _format_retry_command(
+                    transient_dates, cache_dir=cache_dir, force=force
+                )
+                if retry_cmd:
+                    _echo_status(f"Retry transient failures: {retry_cmd}", quiet=quiet)
 
-        output_data = {
-            "start_date": start.isoformat(),
-            "end_date": end.isoformat(),
-            "total_records": result.total_records,
-            "successful_dates": [d.isoformat() for d in result.successful_dates],
-            "failed_dates": [d.isoformat() for d in result.failed_dates],
-            "missing_dates": [item.model_dump(mode="json") for item in missing_items],
-            "records": all_records,
-        }
+            # Convert to JSON-serializable format
+            all_records = []
+            for report_date, fetch_result in result.results.items():
+                for record in fetch_result.records:
+                    record_dict = record.model_dump()
+                    record_dict["date"] = report_date.isoformat()
+                    all_records.append(record_dict)
 
-        _write_json(output_data, output)
+            output_data = {
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "total_records": result.total_records,
+                "successful_dates": [d.isoformat() for d in result.successful_dates],
+                "failed_dates": [d.isoformat() for d in result.failed_dates],
+                "missing_dates": [
+                    item.model_dump(mode="json") for item in missing_items
+                ],
+                "records": all_records,
+            }
 
-    except FetchError as e:
-        typer.echo(f"✗ Fetch failed: {e}", err=True)
-        raise typer.Exit(1) from e
-    except Exception as e:
-        typer.echo(f"✗ Unexpected error: {e}", err=True)
-        if verbose:
-            traceback.print_exc()
-        raise typer.Exit(1) from e
+            _write_json(output_data, output, quiet=quiet)
+
+        except FetchError as e:
+            typer.echo(f"✗ Fetch failed: {e}", err=True)
+            raise typer.Exit(1) from e
+        except Exception as e:
+            typer.echo(f"✗ Unexpected error: {e}", err=True)
+            if verbose:
+                traceback.print_exc()
+            raise typer.Exit(1) from e
 
 
 # Provide alias 'range' to match README examples
 @app.command(name="range")
 def range_alias(
-    start_date: str = typer.Argument(..., help="Start date (YYYY-MM-DD format)"),
-    end_date: str = typer.Argument(..., help="End date (YYYY-MM-DD format)"),
+    start_date: str = typer.Argument(
+        ..., help="Start date (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+    ),
+    end_date: str = typer.Argument(
+        ..., help="End date (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+    ),
     output: Path | None = typer.Option(
         None, "--output", "-o", help="Output file path (JSON format)"
     ),
@@ -320,8 +421,17 @@ def range_alias(
     cache_dir: str | None = typer.Option(
         None, "--cache-dir", help="Custom cache directory"
     ),
+    timeout: float | None = typer.Option(
+        None, "--timeout", help="Request timeout in seconds (0 < timeout <= 300)"
+    ),
+    retries: int | None = typer.Option(
+        None, "--retries", min=0, max=10, help="Number of retry attempts (0-10)"
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable verbose logging"
+    ),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Suppress non-error status and log output"
     ),
 ) -> None:
     """Fetch short selling data for a date range (alias for fetch-range)."""
@@ -331,7 +441,10 @@ def range_alias(
         output=output,
         force=force,
         cache_dir=cache_dir,
+        timeout=timeout,
+        retries=retries,
         verbose=verbose,
+        quiet=quiet,
     )
 
 
@@ -342,9 +455,9 @@ def cache_info(
     ),
 ) -> None:
     """Show cache statistics."""
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
-    stats = client.cache_stats()
+    settings = _build_client_settings(cache_dir=cache_dir)
+    with ShortsClient(settings=settings) as client:
+        stats = client.cache_stats()
 
     typer.echo("Cache Statistics:")
     typer.echo(f"  Path: {stats.path}")
@@ -377,17 +490,18 @@ def cache_list_cmd(
     ),
 ) -> None:
     """List cached report dates."""
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
-    try:
-        dates = client.cached_dates()
-    except CacheError as e:
-        typer.echo(f"✗ Failed to list cache: {e}", err=True)
-        raise typer.Exit(1) from e
+    settings = _build_client_settings(cache_dir=cache_dir)
+    with ShortsClient(settings=settings) as client:
+        try:
+            dates = client.cached_dates()
+        except CacheError as e:
+            typer.echo(f"✗ Failed to list cache: {e}", err=True)
+            raise typer.Exit(1) from e
+        cache_dir_path = str(client.cache.cache_dir)
 
     if json_output:
         payload = {
-            "path": str(client.cache.cache_dir),
+            "path": cache_dir_path,
             "count": len(dates),
             "dates": [d.isoformat() for d in dates],
         }
@@ -410,24 +524,24 @@ def clear_cache(
     confirm: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
 ) -> None:
     """Clear all cached files."""
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
-    stats = client.cache_stats()
+    settings = _build_client_settings(cache_dir=cache_dir)
+    with ShortsClient(settings=settings) as client:
+        stats = client.cache_stats()
 
-    if stats.count == 0:
-        typer.echo("Cache is already empty")
-        return
-
-    if not confirm:
-        proceed = typer.confirm(
-            f"Clear {stats.count} cached files ({stats.size_bytes / 1024 / 1024:.1f} MB)?"
-        )
-        if not proceed:
-            typer.echo("Cancelled")
+        if stats.count == 0:
+            typer.echo("Cache is already empty")
             return
 
-    client.clear_cache()
-    typer.echo("✓ Cache cleared")
+        if not confirm:
+            proceed = typer.confirm(
+                f"Clear {stats.count} cached files ({stats.size_bytes / 1024 / 1024:.1f} MB)?"
+            )
+            if not proceed:
+                typer.echo("Cancelled")
+                return
+
+        client.clear_cache()
+        typer.echo("✓ Cache cleared")
 
 
 # Add as subcommand: cache clear
@@ -495,13 +609,16 @@ def cleanup_cache(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable verbose logging"
     ),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Suppress non-error log output"
+    ),
 ) -> None:
     """Remove old cached files."""
-    setup_logging(verbose)
+    setup_logging(verbose=verbose, quiet=quiet)
 
-    settings = ClientSettings(cache_dir=cache_dir) if cache_dir else ClientSettings()
-    client = ShortsClient(settings=settings)
-    result = client.cleanup_cache(max_age_days, dry_run=dry_run)
+    settings = _build_client_settings(cache_dir=cache_dir)
+    with ShortsClient(settings=settings) as client:
+        result = client.cleanup_cache(max_age_days, dry_run=dry_run)
     typer.echo(_format_cleanup_summary(result))
 
 
@@ -525,6 +642,9 @@ def cache_cleanup_cmd(
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable verbose logging"
     ),
+    quiet: bool = typer.Option(
+        False, "--quiet", "-q", help="Suppress non-error log output"
+    ),
 ) -> None:
     """Remove old cached files (alias)."""
     cleanup_cache(
@@ -532,6 +652,7 @@ def cache_cleanup_cmd(
         dry_run=dry_run,
         cache_dir=cache_dir,
         verbose=verbose,
+        quiet=quiet,
     )
 
 
