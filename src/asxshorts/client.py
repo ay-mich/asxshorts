@@ -1,12 +1,11 @@
 """Main ShortsClient for fetching ASX short selling data."""
 
 import logging
-import math
 import stat
 import time
-from datetime import UTC, date, datetime, timedelta
-from email.utils import parsedate_to_datetime
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 from pydantic import ValidationError
@@ -14,12 +13,20 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from .cache import CacheManager
-from .errors import FetchError, NotFoundError, ParseError, RateLimitError
+from .errors import (
+    FetchError,
+    NotFoundError,
+    ParseError,
+    RateLimitError,
+    parse_retry_after,
+)
 from .models import (
     CacheStats,
     CleanupResult,
     ClientSettings,
     FetchResult,
+    MissingDateInfo,
+    MissingDateReason,
     RangeResult,
     ShortRecord,
     format_bytes,
@@ -37,34 +44,7 @@ from .resolve import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _parse_retry_after(raw_value: str | None) -> int:
-    """Parse an HTTP Retry-After header (integer seconds or RFC 9110 HTTP-date).
-
-    Args:
-        raw_value: Raw header value, or None if absent.
-
-    Returns:
-        Non-negative delay in seconds, defaulting to 60 if missing or invalid.
-    """
-    if raw_value is None:
-        return 60
-    value = raw_value.strip()
-    if not value:
-        return 60
-    try:
-        return max(0, int(value))
-    except ValueError:
-        pass
-    try:
-        target = parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
-        return 60
-    if target.tzinfo is None:
-        target = target.replace(tzinfo=UTC)
-    delta = (target - datetime.now(UTC)).total_seconds()
-    return max(0, math.ceil(delta))
+_parse_retry_after = parse_retry_after
 
 
 class ShortsClient:
@@ -323,6 +303,31 @@ class ShortsClient:
             records=record_models,
         )
 
+    def _classify_not_found(self, d: date) -> MissingDateInfo:
+        """Classify a NotFoundError into an evidence-backed MissingDateInfo."""
+        if d.weekday() >= 5:
+            return MissingDateInfo(
+                date=d,
+                reason=MissingDateReason.WEEKEND,
+                detail="Weekend; ASIC does not publish short-selling reports on weekends",
+            )
+        today = datetime.now(ZoneInfo("Australia/Sydney")).date()
+        lag_days = self.settings.publish_lag_days
+        if (today - timedelta(days=lag_days)) <= d <= today:
+            return MissingDateInfo(
+                date=d,
+                reason=MissingDateReason.PENDING_PUBLICATION,
+                detail=(
+                    f"Within ASIC's {lag_days}-day publication lag window "
+                    "(not yet published)"
+                ),
+            )
+        return MissingDateInfo(
+            date=d,
+            reason=MissingDateReason.UNKNOWN,
+            detail="No report available (possible public holiday or historical gap)",
+        )
+
     def latest_available_date(self) -> date:
         """Discover the most recent report date published by the active resolver.
 
@@ -401,8 +406,9 @@ class ShortsClient:
         logger.info(f"Fetching short selling data from {start_date} to {end_date}")
         overall_start = time.perf_counter()
 
-        results = {}
-        failed_dates = []
+        results: dict[date, FetchResult] = {}
+        failed_dates: list[date] = []
+        missing_dates: list[MissingDateInfo] = []
         current_date = start_date
 
         while current_date <= end_date:
@@ -412,9 +418,57 @@ class ShortsClient:
             except NotFoundError:
                 logger.warning(f"No data available for {current_date}")
                 failed_dates.append(current_date)
+                missing_dates.append(self._classify_not_found(current_date))
+            except RateLimitError as e:
+                logger.warning(f"Rate limited fetching data for {current_date}: {e}")
+                failed_dates.append(current_date)
+                missing_dates.append(
+                    MissingDateInfo(
+                        date=current_date,
+                        reason=MissingDateReason.RATE_LIMITED,
+                        detail=str(e),
+                    )
+                )
+            except ParseError as e:
+                logger.error(f"Failed to parse data for {current_date}: {e}")
+                failed_dates.append(current_date)
+                missing_dates.append(
+                    MissingDateInfo(
+                        date=current_date,
+                        reason=MissingDateReason.PARSE_ERROR,
+                        detail=str(e),
+                    )
+                )
+            except FetchError as e:
+                logger.error(f"Failed to fetch data for {current_date}: {e}")
+                failed_dates.append(current_date)
+                missing_dates.append(
+                    MissingDateInfo(
+                        date=current_date,
+                        reason=MissingDateReason.REQUEST_ERROR,
+                        detail=str(e),
+                    )
+                )
+            except requests.RequestException as e:
+                logger.error(f"Request error fetching data for {current_date}: {e}")
+                failed_dates.append(current_date)
+                missing_dates.append(
+                    MissingDateInfo(
+                        date=current_date,
+                        reason=MissingDateReason.REQUEST_ERROR,
+                        detail=str(e),
+                    )
+                )
             except Exception as e:
                 logger.error(f"Failed to fetch data for {current_date}: {e}")
                 failed_dates.append(current_date)
+                missing_dates.append(
+                    MissingDateInfo(
+                        date=current_date,
+                        reason=MissingDateReason.UNKNOWN,
+                        detail=str(e),
+                    )
+                )
 
             current_date += timedelta(days=1)
 
@@ -430,6 +484,7 @@ class ShortsClient:
             total_records=total_records,
             successful_dates=list(results.keys()),
             failed_dates=failed_dates,
+            missing_dates=missing_dates,
             total_fetch_time_ms=total_elapsed_ms,
             results=results,
         )

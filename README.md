@@ -49,11 +49,15 @@ print(f"Latest published report: {latest.fetch_date} ({latest.record_count} reco
 period = client.fetch_range(date(2024, 1, 15), date(2024, 1, 19))
 print(f"{period.total_records} records across {len(period.successful_dates)} dates")
 print("Dates without results:", period.failed_dates)
+for missing in period.missing_dates:
+    print(missing.date, missing.reason, missing.retryable)
+if period.transient_failed_dates:
+    print("Retryable dates:", period.transient_failed_dates)
 ```
 
-Each `ShortRecord` contains the report date and ASX code, along with fields such as shares sold short, issued shares, and percentage short when the source provides them. Use `record.model_dump(mode="json")` for a JSON-compatible dictionary. `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, and `CacheStats` are also exported directly from `asxshorts`.
+Each `ShortRecord` contains the report date and ASX code, along with fields such as shares sold short, issued shares, and percentage short when the source provides them. Use `record.model_dump(mode="json")` for a JSON-compatible dictionary. `ShortRecord`, `ClientSettings`, `FetchResult`, `RangeResult`, `MissingDateInfo`, `MissingDateReason`, and `CacheStats` are also exported directly from `asxshorts`.
 
-An unavailable single-day report raises `NotFoundError`. A range returns successful dates alongside `failed_dates`, which can include weekends, holidays, dates pending publication, and request errors. The examples use published historical dates to account for ASIC's reporting lag.
+An unavailable single-day report raises `NotFoundError`. A range returns successful dates alongside `failed_dates` and a structured `missing_dates` breakdown. Each `MissingDateInfo` entry records `reason` (`weekend`, `pending_publication`, `rate_limited`, `request_error`, `parse_error`, or `unknown`) and whether the date is `retryable`, while `RangeResult.transient_failed_dates` lists only retryable dates. The examples use published historical dates to account for ASIC's reporting lag.
 
 ### Command line
 
@@ -67,7 +71,7 @@ asxshorts cache cleanup --max-age 30
 
 ![ASX Shorts exports 3,251 records across five dates to JSON](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/range-export.png)
 
-`asxshorts fetch today`, `asxshorts fetch yesterday`, and publication lag notes use the calendar date in Sydney (`Australia/Sydney`). Use `asxshorts fetch latest` (or `client.fetch_latest()` / `client.latest_available_date()` in Python) to discover and fetch the newest report published by ASIC.
+`asxshorts fetch today`, `asxshorts fetch yesterday`, and publication lag notes use the calendar date in Sydney (`Australia/Sydney`). When a range has missing dates, `asxshorts range` / `asxshorts fetch-range` prints a per-date reason breakdown, includes `missing_dates` in JSON output, and prints a ready-to-run retry command if any dates failed transiently. Use `asxshorts fetch latest` (or `client.fetch_latest()` / `client.latest_available_date()` in Python) to discover and fetch the newest report published by ASIC.
 
 Run `asxshorts --help` for more commands and options.
 

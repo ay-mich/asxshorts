@@ -1,13 +1,14 @@
 """Tests for command-line interface functionality."""
 
 import json
+import logging
 import tempfile
-from datetime import date
-from unittest.mock import Mock, patch
+from datetime import date, timedelta
+from unittest.mock import MagicMock, Mock, patch
 
 from typer.testing import CliRunner
 
-from asxshorts.cli import app, setup_logging
+from asxshorts.cli import app, asx_today, setup_logging
 from asxshorts.errors import CacheError, FetchError, NotFoundError
 from asxshorts.models import (
     CacheStats,
@@ -27,7 +28,7 @@ class TestSetupLogging:
         setup_logging()
         mock_basic_config.assert_called_once()
         call_args = mock_basic_config.call_args
-        assert call_args[1]["level"] == 20  # logging.INFO
+        assert call_args[1]["level"] == logging.WARNING
         assert "%(asctime)s" in call_args[1]["format"]
         assert "%(name)s" in call_args[1]["format"]
         assert "%(levelname)s" in call_args[1]["format"]
@@ -40,7 +41,27 @@ class TestSetupLogging:
 
         mock_basic_config.assert_called_once()
         call_args = mock_basic_config.call_args
-        assert call_args[1]["level"] == 10  # logging.DEBUG
+        assert call_args[1]["level"] == logging.DEBUG
+
+    @patch("asxshorts.cli.logging.basicConfig")
+    def test_setup_logging_quiet(self, mock_basic_config):
+        """Test setup_logging with quiet settings."""
+        setup_logging(quiet=True)
+
+        mock_basic_config.assert_called_once()
+        assert mock_basic_config.call_args[1]["level"] == logging.ERROR
+
+        mock_basic_config.reset_mock()
+        setup_logging(verbose=True, quiet=True)
+        assert mock_basic_config.call_args[1]["level"] == logging.ERROR
+
+
+def _make_mock_client() -> MagicMock:
+    """Create a MagicMock client that returns itself from __enter__."""
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.__exit__.return_value = None
+    return mock_client
 
 
 class TestFetchCommand:
@@ -74,50 +95,55 @@ class TestFetchCommand:
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_success_with_date(self, mock_client_class):
         """Test successful fetch with specific date."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["fetch", "2023-12-15"])
 
         assert result.exit_code == 0
-        assert "Fetching data for 2023-12-15" in result.stdout
-        assert "Found 1 records" in result.stdout
+        assert "Fetching data for 2023-12-15" in result.stderr
+        assert "Found 1 records" in result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["date"] == "2023-12-15"
+        assert payload["record_count"] == 1
         mock_client.fetch_day.assert_called_once_with(self.test_date, force=False)
+        mock_client.__enter__.assert_called_once()
+        mock_client.__exit__.assert_called_once()
 
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_today_default(self, mock_client_class):
         """Test fetch with 'today' keyword."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["fetch", "today"])
 
         assert result.exit_code == 0
-        assert "Fetching data for" in result.stdout
+        assert "Fetching data for" in result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["record_count"] == 1
         mock_client.fetch_day.assert_called_once()
 
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_not_found_error(self, mock_client_class):
         """Test fetch with NotFoundError."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.side_effect = NotFoundError(date(2023, 12, 15))
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["fetch", "2023-12-15"])
 
         assert result.exit_code == 1
-        # Error messages go to stderr, not stdout
-        assert (
-            "No data found for 2023-12-15" in result.stderr
-            or "No data found for 2023-12-15" in result.stdout
-        )
+        assert "No data found for 2023-12-15" in result.stderr
+        assert result.stdout == ""
+        mock_client.__exit__.assert_called_once()
 
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_with_output_file(self, mock_client_class):
         """Test fetch with output file."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
@@ -129,7 +155,8 @@ class TestFetchCommand:
         )
 
         assert result.exit_code == 0
-        assert f"Saved to {output_path}" in result.stdout
+        assert f"Saved to {output_path}" in result.stderr
+        assert result.stdout == ""
 
         # Verify file contents
         with open(output_path) as f:
@@ -140,7 +167,7 @@ class TestFetchCommand:
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_with_force_refresh(self, mock_client_class):
         """Test fetch with force refresh option."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
@@ -150,9 +177,41 @@ class TestFetchCommand:
         mock_client.fetch_day.assert_called_once_with(self.test_date, force=True)
 
     @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_quiet_suppresses_status_and_preserves_json(self, mock_client_class):
+        """Test fetch --quiet suppresses status lines on stderr while stdout is JSON."""
+        mock_client = _make_mock_client()
+        mock_client.fetch_day.return_value = self.sample_fetch_result
+        mock_client_class.return_value = mock_client
+
+        result = self.runner.invoke(app, ["fetch", "2023-12-15", "--quiet"])
+
+        assert result.exit_code == 0
+        assert result.stderr == ""
+        payload = json.loads(result.stdout)
+        assert payload["date"] == "2023-12-15"
+        assert payload["record_count"] == 1
+
+    @patch("asxshorts.cli.ClientSettings")
+    @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_forwards_timeout_and_retries(
+        self, mock_client_class, mock_settings_class
+    ):
+        """Test fetch forwards --timeout and --retries to ClientSettings."""
+        mock_client = _make_mock_client()
+        mock_client.fetch_day.return_value = self.sample_fetch_result
+        mock_client_class.return_value = mock_client
+
+        result = self.runner.invoke(
+            app, ["fetch", "2023-12-15", "--timeout", "12.5", "--retries", "3"]
+        )
+
+        assert result.exit_code == 0
+        mock_settings_class.assert_called_once_with(timeout=12.5, retries=3)
+
+    @patch("asxshorts.cli.ShortsClient")
     def test_fetch_latest_success(self, mock_client_class):
         """Test fetch with 'latest' keyword resolves date and reports it on stderr."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_latest.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
@@ -161,13 +220,13 @@ class TestFetchCommand:
         assert result.exit_code == 0
         mock_client.fetch_latest.assert_called_once_with(force=False)
         assert "2023-12-15" in result.stderr
-        assert "Found 1 records for 2023-12-15" in result.stdout
+        assert "Found 1 records for 2023-12-15" in result.stderr
         assert '"date": "2023-12-15"' in result.stdout
 
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_latest_with_force_and_output(self, mock_client_class):
         """Test fetch latest supports --force and --output."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_latest.return_value = self.sample_fetch_result
         mock_client_class.return_value = mock_client
 
@@ -189,7 +248,7 @@ class TestFetchCommand:
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_latest_errors(self, mock_client_class):
         """Test fetch latest surfaces NotFoundError and FetchError cleanly on stderr."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_latest.side_effect = NotFoundError()
         mock_client_class.return_value = mock_client
 
@@ -237,14 +296,67 @@ class TestFetchRangeCommand:
     @patch("asxshorts.cli.ShortsClient")
     def test_fetch_range_success(self, mock_client_class):
         """Test successful fetch range."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_range.return_value = self.sample_range_result
         mock_client_class.return_value = mock_client
 
         result = self.runner.invoke(app, ["fetch-range", "2023-12-01", "2023-12-15"])
 
         assert result.exit_code == 0
-        assert "Fetching data from 2023-12-01 to 2023-12-15" in result.stdout
+        assert "Fetching data from 2023-12-01 to 2023-12-15" in result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["start_date"] == "2023-12-01"
+        assert payload["end_date"] == "2023-12-15"
+        assert payload["total_records"] == 10
+        mock_client.__enter__.assert_called_once()
+        mock_client.__exit__.assert_called_once()
+
+    @patch("asxshorts.cli.ShortsClient")
+    def test_fetch_range_relative_dates(self, mock_client_class):
+        """Test fetch-range and range support 'yesterday' and 'today'."""
+        mock_client = _make_mock_client()
+        mock_client.fetch_range.return_value = self.sample_range_result
+        mock_client_class.return_value = mock_client
+
+        expected_today = asx_today()
+        expected_yesterday = expected_today - timedelta(days=1)
+
+        for cmd in ("fetch-range", "range"):
+            mock_client.fetch_range.reset_mock()
+            result = self.runner.invoke(app, [cmd, "yesterday", "today", "-q"])
+            assert result.exit_code == 0
+            assert result.stderr == ""
+            json.loads(result.stdout)
+            mock_client.fetch_range.assert_called_once_with(
+                expected_yesterday, expected_today, force=False
+            )
+
+    @patch("asxshorts.cli.ClientSettings")
+    @patch("asxshorts.cli.ShortsClient")
+    def test_range_forwards_timeout_and_retries(
+        self, mock_client_class, mock_settings_class
+    ):
+        """Test fetch-range and range forward --timeout and --retries."""
+        mock_client = _make_mock_client()
+        mock_client.fetch_range.return_value = self.sample_range_result
+        mock_client_class.return_value = mock_client
+
+        for cmd in ("fetch-range", "range"):
+            mock_settings_class.reset_mock()
+            result = self.runner.invoke(
+                app,
+                [
+                    cmd,
+                    "2023-12-01",
+                    "2023-12-15",
+                    "--timeout",
+                    "15",
+                    "--retries",
+                    "2",
+                ],
+            )
+            assert result.exit_code == 0
+            mock_settings_class.assert_called_once_with(timeout=15.0, retries=2)
 
     def test_fetch_range_invalid_dates(self):
         """Test fetch range with invalid date order."""
@@ -268,7 +380,7 @@ class TestCacheCommands:
     @patch("asxshorts.cli.ShortsClient")
     def test_cache_info(self, mock_client_class):
         """Test cache info command."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.cache_stats.return_value = CacheStats(
             count=5,
             size_bytes=1024,
@@ -286,11 +398,12 @@ class TestCacheCommands:
         assert "1.0 KB" in result.stdout
         assert "Oldest: 2024-01-10" in result.stdout
         assert "Newest: 2024-01-15" in result.stdout
+        mock_client.__exit__.assert_called_once()
 
     @patch("asxshorts.cli.ShortsClient")
     def test_cache_stats_empty(self, mock_client_class):
         """Test cache stats omits oldest/newest when cache is empty."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.cache_stats.return_value = CacheStats(
             count=0,
             size_bytes=0,
@@ -310,7 +423,7 @@ class TestCacheCommands:
     @patch("asxshorts.cli.ShortsClient")
     def test_cache_list_plain_and_json(self, mock_client_class):
         """Test cache list command in plain text and JSON modes."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.cache.cache_dir = "/test/cache"
         mock_client.cached_dates.return_value = [
             date(2024, 1, 10),
@@ -334,7 +447,7 @@ class TestCacheCommands:
     @patch("asxshorts.cli.ShortsClient")
     def test_cache_list_empty_and_error(self, mock_client_class):
         """Test cache list command when empty or on CacheError."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.cached_dates.return_value = []
         mock_client_class.return_value = mock_client
 
@@ -345,11 +458,12 @@ class TestCacheCommands:
         mock_client.cached_dates.side_effect = CacheError("disk error")
         err_result = self.runner.invoke(app, ["cache", "list"])
         assert err_result.exit_code == 1
+        assert mock_client.__exit__.call_count == 2
 
     @patch("asxshorts.cli.ShortsClient")
     def test_clear_cache(self, mock_client_class):
         """Test clear cache command."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_stats = Mock()
         mock_stats.count = 5
         mock_stats.size_bytes = 1024
@@ -361,11 +475,12 @@ class TestCacheCommands:
 
         assert result.exit_code == 0
         mock_client.clear_cache.assert_called_once()
+        mock_client.__exit__.assert_called_once()
 
     @patch("asxshorts.cli.ShortsClient")
     def test_cleanup_cache(self, mock_client_class):
         """Test cleanup cache command."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.cleanup_cache.return_value = CleanupResult(
             max_age_days=30,
             dry_run=False,
@@ -382,6 +497,7 @@ class TestCacheCommands:
         assert result.exit_code == 0
         mock_client.cleanup_cache.assert_called_once_with(30, dry_run=False)
         assert "2 cache files (2.0 KB)" in result.stdout
+        mock_client.__exit__.assert_called_once()
 
 
 class TestVersionCommand:
@@ -447,7 +563,7 @@ class TestDateParsing:
     @patch("asxshorts.cli.ShortsClient")
     def test_valid_date_formats(self, mock_client_class):
         """Test various valid date formats."""
-        mock_client = Mock()
+        mock_client = _make_mock_client()
         mock_client.fetch_day.return_value = FetchResult(
             fetch_date=date.today(),
             record_count=0,

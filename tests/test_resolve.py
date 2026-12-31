@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from asxshorts.errors import NotFoundError
+from asxshorts.errors import FetchError, NotFoundError, RateLimitError
 from asxshorts.resolve import (
     AsicResolver,
     CompositeResolver,
@@ -404,12 +404,78 @@ class TestAsicResolver:
             resolver.url_for(self.test_date)
 
     def test_url_for_json_fetch_failure(self):
-        """Raises NotFoundError when index fetch fails."""
+        """Raises FetchError when index fetch fails with a network error."""
         resolver = AsicResolver(self.base_url, self.session)
         self.session.get.side_effect = requests.RequestException("boom")
 
+        with pytest.raises(FetchError) as exc_info:
+            resolver.url_for(self.test_date)
+        assert not isinstance(exc_info.value, NotFoundError)
+        assert exc_info.value.date_requested == self.test_date
+        assert exc_info.value.url == (
+            f"{self.base_url}/short-selling/short-selling-data.json"
+        )
+
+    def test_url_for_json_rate_limited(self):
+        """Raises RateLimitError when index returns HTTP 429."""
+        resolver = AsicResolver(self.base_url, self.session)
+        mock_resp = Mock(status_code=429, headers={"Retry-After": "42"})
+        self.session.get.return_value = mock_resp
+
+        with pytest.raises(RateLimitError) as exc_info:
+            resolver.url_for(self.test_date)
+        assert exc_info.value.retry_after == 42
+        assert exc_info.value.date_requested == self.test_date
+        assert exc_info.value.url == (
+            f"{self.base_url}/short-selling/short-selling-data.json"
+        )
+
+    def test_url_for_json_http_error_distinguishes_404_429_503(self):
+        """Distinguishes 404 (NotFoundError), 429 (RateLimitError), and 503 (FetchError)."""
+        resolver = AsicResolver(self.base_url, self.session)
+
+        resp_404 = Mock(status_code=404)
+        self.session.get.return_value = resp_404
         with pytest.raises(NotFoundError):
             resolver.url_for(self.test_date)
+
+        resp_503 = Mock(status_code=503)
+        self.session.get.return_value = resp_503
+        with pytest.raises(FetchError) as exc_info:
+            resolver.url_for(self.test_date)
+        assert not isinstance(exc_info.value, NotFoundError)
+
+        err_429_resp = Mock(status_code=429, headers={"Retry-After": "12"})
+        http_err = requests.HTTPError("429 Too Many Requests", response=err_429_resp)
+        self.session.get.side_effect = http_err
+        with pytest.raises(RateLimitError) as rate_exc:
+            resolver.url_for(self.test_date)
+        assert rate_exc.value.retry_after == 12
+
+    def test_url_for_candidate_head_429_raises_rate_limit(self):
+        """Raises RateLimitError when candidate HEAD probe returns HTTP 429."""
+        resolver = AsicResolver(self.base_url, self.session, verify_head=True)
+        index_resp = Mock(status_code=200)
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [{"date": "20231215", "version": "01"}]
+        self.session.get.return_value = index_resp
+        self.session.head.return_value = Mock(
+            status_code=429, headers={"Retry-After": "20"}
+        )
+
+        with pytest.raises(RateLimitError) as exc_info:
+            resolver.url_for(self.test_date)
+        assert exc_info.value.retry_after == 20
+
+    def test_latest_date_preserves_rate_limit_without_requested_date(self):
+        resolver = AsicResolver(self.base_url, self.session)
+        self.session.get.return_value = Mock(
+            status_code=429, headers={"Retry-After": "42"}
+        )
+        with pytest.raises(RateLimitError) as error:
+            resolver.latest_date()
+        assert error.value.retry_after == 42
+        assert error.value.date_requested is None
 
     def test_available_dates_sorted_and_unique(self):
         """available_dates returns sorted unique dates and ignores invalid entries."""
@@ -467,14 +533,14 @@ class TestAsicResolver:
         with pytest.raises(NotFoundError):
             resolver.latest_date()
 
-    def test_available_dates_fetch_failure_raises_not_found(self):
-        """Index fetch failure raises NotFoundError for date discovery."""
+    def test_available_dates_fetch_failure_raises_fetch_error(self):
+        """Index fetch failure raises FetchError for date discovery."""
         resolver = AsicResolver(self.base_url, self.session)
         self.session.get.side_effect = requests.RequestException("index down")
 
-        with pytest.raises(NotFoundError):
+        with pytest.raises(FetchError):
             resolver.available_dates()
-        with pytest.raises(NotFoundError):
+        with pytest.raises(FetchError):
             resolver.latest_date()
 
     def test_init_custom_patterns(self):
@@ -680,11 +746,11 @@ class TestCompositeResolver:
             f"{self.base_url}/data/short-selling/20231216.csv", timeout=10
         )
 
-    def test_falls_back_to_default_when_asic_index_fails(self):
-        """Failed ASIC JSON index fetch falls back to DefaultResolver."""
+    def test_falls_back_to_default_when_asic_index_not_found(self):
+        """HTTP 404 or non-JSON ASIC index falls back to DefaultResolver."""
         resolver = CompositeResolver(self.base_url, self.session)
 
-        self.session.get.side_effect = requests.RequestException("index down")
+        self.session.get.return_value = Mock(status_code=404)
         self.session.head.return_value = Mock(status_code=200)
 
         result = resolver.url_for(self.test_date)
@@ -693,6 +759,25 @@ class TestCompositeResolver:
         self.session.head.assert_called_once_with(
             f"{self.base_url}/data/short-selling/20231216.csv", timeout=10
         )
+
+    def test_propagates_transient_index_errors_without_fallback(self):
+        """Transient ASIC index errors propagate instead of falling back."""
+        resolver = CompositeResolver(self.base_url, self.session)
+
+        self.session.get.side_effect = requests.RequestException("index down")
+        with pytest.raises(FetchError) as exc_info:
+            resolver.url_for(self.test_date)
+        assert not isinstance(exc_info.value, NotFoundError)
+        self.session.head.assert_not_called()
+
+        self.session.get.side_effect = None
+        self.session.get.return_value = Mock(
+            status_code=429, headers={"Retry-After": "15"}
+        )
+        with pytest.raises(RateLimitError) as rate_exc:
+            resolver.url_for(self.test_date)
+        assert rate_exc.value.retry_after == 15
+        self.session.head.assert_not_called()
 
     def test_success_avoids_head_round_trip(self):
         """Unambiguous ASIC index hit returns CSV URL without a HEAD check."""
@@ -756,7 +841,7 @@ class TestCompositeResolver:
         assert resolver.asic.timeout == 4.5
         assert resolver.default.timeout == 4.5
 
-        self.session.get.side_effect = requests.RequestException("index down")
+        self.session.get.return_value = Mock(status_code=404)
         self.session.head.return_value = Mock(status_code=200)
 
         resolver.url_for(self.test_date)
