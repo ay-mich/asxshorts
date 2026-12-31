@@ -204,7 +204,8 @@ def _write_json(
 @app.command()
 def fetch(
     date_str: str = typer.Argument(
-        ..., help="Date to fetch (YYYY-MM-DD, 'today' or 'yesterday' in Sydney)"
+        ...,
+        help="Date to fetch (YYYY-MM-DD, 'today', 'yesterday' in Sydney, or 'latest')",
     ),
     output: Path | None = typer.Option(
         None, "--output", "-o", help="Output file path (JSON format)"
@@ -228,12 +229,14 @@ def fetch(
         False, "--quiet", "-q", help="Suppress non-error status and log output"
     ),
 ) -> None:
-    """Fetch short selling data for a specific date."""
+    """Fetch short selling data for a specific date or the latest published report."""
     setup_logging(verbose=verbose, quiet=quiet)
 
     # Parse date
     try:
-        target_date = _parse_cli_date(date_str)
+        target_date = (
+            None if date_str.lower() == "latest" else _parse_cli_date(date_str)
+        )
     except ValueError as e:
         typer.echo(f"Error: Invalid date format '{date_str}': {e}", err=True)
         raise typer.Exit(1) from e
@@ -246,8 +249,16 @@ def fetch(
     with ShortsClient(settings=settings) as client:
         try:
             # Fetch data
-            _echo_status(f"Fetching data for {target_date}...", quiet=quiet)
-            result = client.fetch_day(target_date, force=force)
+            if target_date is None:
+                _echo_status("Discovering latest published report...", quiet=quiet)
+                result = client.fetch_latest(force=force)
+                target_date = result.fetch_date
+                _echo_status(
+                    f"Latest published report date: {target_date}", quiet=quiet
+                )
+            else:
+                _echo_status(f"Fetching data for {target_date}...", quiet=quiet)
+                result = client.fetch_day(target_date, force=force)
 
             cache_status = " (cached)" if result.from_cache else ""
             _echo_status(
@@ -266,6 +277,9 @@ def fetch(
             _write_json(output_data, output, quiet=quiet)
 
         except NotFoundError as e:
+            if target_date is None:
+                typer.echo(f"✗ No published reports found: {e}", err=True)
+                raise typer.Exit(1) from e
             typer.echo(f"✗ No data found for {target_date}", err=True)
             # Provide helpful context for recent dates or weekends
             if _within_publish_lag(target_date, client.settings.publish_lag_days):

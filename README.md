@@ -43,6 +43,9 @@ print(f"{day.record_count} records (from_cache={day.from_cache})")
 for record in day.records[:3]:
     print(record.asx_code, record.percent_short)
 
+latest = client.fetch_latest()
+print(f"Latest published report: {latest.fetch_date} ({latest.record_count} records)")
+
 period = client.fetch_range(date(2024, 1, 15), date(2024, 1, 19))
 print(f"{period.total_records} records across {len(period.successful_dates)} dates")
 print("Dates without results:", period.failed_dates)
@@ -60,6 +63,7 @@ An unavailable single-day report raises `NotFoundError`. A range returns success
 
 ```bash
 asxshorts fetch 2024-01-15
+asxshorts fetch latest
 asxshorts range 2024-01-15 2024-01-19 --output data.json
 asxshorts cache stats
 asxshorts cache cleanup --max-age 30
@@ -67,7 +71,7 @@ asxshorts cache cleanup --max-age 30
 
 ![ASX Shorts exports 3,251 records across five dates to JSON](https://raw.githubusercontent.com/ay-mich/asxshorts/v0.1.3/docs/demo/range-export.png)
 
-`asxshorts fetch today`, `asxshorts fetch yesterday`, and publication lag notes use the calendar date in Sydney (`Australia/Sydney`). When a range has missing dates, `asxshorts range` / `asxshorts fetch-range` prints a per-date reason breakdown, includes `missing_dates` in JSON output, and prints a ready-to-run retry command if any dates failed transiently.
+`asxshorts fetch today`, `asxshorts fetch yesterday`, and publication lag notes use the calendar date in Sydney (`Australia/Sydney`). When a range has missing dates, `asxshorts range` / `asxshorts fetch-range` prints a per-date reason breakdown, includes `missing_dates` in JSON output, and prints a ready-to-run retry command if any dates failed transiently. Use `asxshorts fetch latest` (or `client.fetch_latest()` / `client.latest_available_date()` in Python) to discover and fetch the newest report published by ASIC.
 
 Run `asxshorts --help` for more commands and options.
 

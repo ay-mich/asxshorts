@@ -467,6 +467,82 @@ class TestAsicResolver:
             resolver.url_for(self.test_date)
         assert exc_info.value.retry_after == 20
 
+    def test_latest_date_preserves_rate_limit_without_requested_date(self):
+        resolver = AsicResolver(self.base_url, self.session)
+        self.session.get.return_value = Mock(
+            status_code=429, headers={"Retry-After": "42"}
+        )
+        with pytest.raises(RateLimitError) as error:
+            resolver.latest_date()
+        assert error.value.retry_after == 42
+        assert error.value.date_requested is None
+
+    def test_available_dates_sorted_and_unique(self):
+        """available_dates returns sorted unique dates and ignores invalid entries."""
+        resolver = AsicResolver(self.base_url, self.session)
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [
+            {"date": "20231215", "version": "01"},
+            {"date": "2023-12-13", "version": "01"},
+            {"date": "2023-12-15", "version": "02"},
+            {"date": "not-a-date", "version": "01"},
+            {"date": "20231214", "version": "01"},
+        ]
+        self.session.get.return_value = mock_resp
+
+        dates = resolver.available_dates()
+
+        assert dates == [
+            date(2023, 12, 13),
+            date(2023, 12, 14),
+            date(2023, 12, 15),
+        ]
+        assert resolver.latest_date() == date(2023, 12, 15)
+        self.session.get.assert_called_once()
+
+    def test_latest_date_reuses_index_cache_with_url_for(self):
+        """latest_date and url_for share the cached index without extra GETs."""
+        resolver = AsicResolver(self.base_url, self.session)
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = [
+            {"date": "20231214", "version": "01"},
+            {"date": "20231215", "version": "02"},
+        ]
+        self.session.get.return_value = mock_resp
+
+        latest = resolver.latest_date()
+        url = resolver.url_for(latest)
+
+        assert latest == date(2023, 12, 15)
+        assert (
+            url == f"{self.base_url}/short-selling/RR20231215-02-SSDailyAggShortPos.csv"
+        )
+        self.session.get.assert_called_once()
+
+    def test_available_dates_and_latest_date_empty_index(self):
+        """Empty index returns [] for available_dates and raises NotFoundError for latest_date."""
+        resolver = AsicResolver(self.base_url, self.session)
+        mock_resp = Mock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = []
+        self.session.get.return_value = mock_resp
+
+        assert resolver.available_dates() == []
+        with pytest.raises(NotFoundError):
+            resolver.latest_date()
+
+    def test_available_dates_fetch_failure_raises_fetch_error(self):
+        """Index fetch failure raises FetchError for date discovery."""
+        resolver = AsicResolver(self.base_url, self.session)
+        self.session.get.side_effect = requests.RequestException("index down")
+
+        with pytest.raises(FetchError):
+            resolver.available_dates()
+        with pytest.raises(FetchError):
+            resolver.latest_date()
+
     def test_init_custom_patterns(self):
         """Test initialization with custom patterns."""
         custom_patterns = ["/custom/{date}.csv", "/other/{date}.csv"]
@@ -794,3 +870,36 @@ class TestCompositeResolver:
         self.session.head.assert_called_with(
             f"{self.base_url}/data/short-selling/20231216.csv", timeout=6.5
         )
+
+    def test_available_dates_and_latest_date(self):
+        """CompositeResolver exposes sorted available dates and latest date from ASIC."""
+        resolver = CompositeResolver(self.base_url, self.session)
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [
+            {"date": "20231215", "version": "02"},
+            {"date": "20231212", "version": "01"},
+            {"date": "20231215", "version": "01"},
+        ]
+        self.session.get.return_value = index_resp
+
+        assert resolver.available_dates() == [
+            date(2023, 12, 12),
+            date(2023, 12, 15),
+        ]
+        assert resolver.latest_date() == date(2023, 12, 15)
+        self.session.get.assert_called_once()
+        self.session.head.assert_not_called()
+
+    def test_latest_date_empty_raises_not_found(self):
+        """CompositeResolver.latest_date raises NotFoundError when ASIC index is empty."""
+        resolver = CompositeResolver(self.base_url, self.session)
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = []
+        self.session.get.return_value = index_resp
+
+        assert resolver.available_dates() == []
+        with pytest.raises(NotFoundError):
+            resolver.latest_date()
+        self.session.head.assert_not_called()

@@ -20,6 +20,7 @@ from asxshorts.models import (
     MissingDateReason,
     RangeResult,
 )
+from asxshorts.resolve import ConfigurableResolver, DefaultResolver
 
 
 class TestShortsClient:
@@ -591,3 +592,102 @@ class TestShortsClient:
             12.5,
             12.5,
         ]
+
+    def test_latest_available_date_from_asic_index(self):
+        """latest_available_date returns the newest date from the ASIC index."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [
+            {"date": "20240110", "version": "01"},
+            {"date": "20240115", "version": "01"},
+            {"date": "20240112", "version": "02"},
+        ]
+        mock_session.get.return_value = index_resp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, session=mock_session)
+            assert client.latest_available_date() == date(2024, 1, 15)
+
+    def test_latest_available_date_with_available_dates_fallback(self):
+        """latest_available_date falls back to available_dates() when latest_date is absent."""
+
+        class AvailableOnlyResolver:
+            def url_for(self, d: date) -> str:
+                return f"https://example.com/{d.isoformat()}.csv"
+
+            def available_dates(self) -> list[date]:
+                return [date(2024, 1, 10), date(2024, 1, 12)]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, resolver=AvailableOnlyResolver())
+            assert client.latest_available_date() == date(2024, 1, 12)
+
+    @pytest.mark.parametrize("resolver_cls", [DefaultResolver, ConfigurableResolver])
+    def test_fetch_latest_unsupported_resolver_raises(self, resolver_cls):
+        """latest_available_date and fetch_latest fail clearly when discovery is unsupported."""
+        mock_session = Mock()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            resolver = resolver_cls("https://example.com", mock_session)
+            client = ShortsClient(cache_dir=tmpdir, resolver=resolver)
+
+            with pytest.raises(FetchError, match="does not support date discovery"):
+                client.latest_available_date()
+            with pytest.raises(FetchError, match="does not support date discovery"):
+                client.fetch_latest()
+
+    def test_fetch_latest_respects_cache_and_force(self):
+        """fetch_latest uses local cache by default and refreshes when force=True."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = [
+            {"date": "20240112", "version": "01"},
+            {"date": "20240115", "version": "01"},
+        ]
+
+        csv_resp_first = Mock()
+        csv_resp_first.status_code = 200
+        csv_resp_first.raise_for_status.return_value = None
+        csv_resp_first.content = b"Product,Short Qty,Issued Qty\nBHP,100,1000\n"
+
+        csv_resp_forced = Mock()
+        csv_resp_forced.status_code = 200
+        csv_resp_forced.raise_for_status.return_value = None
+        csv_resp_forced.content = b"Product,Short Qty,Issued Qty\nBHP,200,1000\n"
+
+        mock_session.get.side_effect = [index_resp, csv_resp_first, csv_resp_forced]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, session=mock_session)
+
+            first = client.fetch_latest()
+            assert first.fetch_date == date(2024, 1, 15)
+            assert first.from_cache is False
+            assert first.records[0].short_sold == 100
+
+            cached = client.fetch_latest()
+            assert cached.fetch_date == date(2024, 1, 15)
+            assert cached.from_cache is True
+            assert cached.records[0].short_sold == 100
+            # No extra GET requests when served from cache
+            assert mock_session.get.call_count == 2
+
+            forced = client.fetch_latest(force=True)
+            assert forced.fetch_date == date(2024, 1, 15)
+            assert forced.from_cache is False
+            assert forced.records[0].short_sold == 200
+            assert mock_session.get.call_count == 3
+
+    def test_fetch_latest_empty_index_raises_not_found(self):
+        """fetch_latest raises NotFoundError when ASIC index has no reports."""
+        mock_session = Mock()
+        index_resp = Mock()
+        index_resp.raise_for_status.return_value = None
+        index_resp.json.return_value = []
+        mock_session.get.return_value = index_resp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            client = ShortsClient(cache_dir=tmpdir, session=mock_session)
+            with pytest.raises(NotFoundError):
+                client.fetch_latest()
