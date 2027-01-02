@@ -20,11 +20,11 @@ test: ## Run tests with coverage
 
 # Code quality
 format: ## Format and fix code with ruff
-	uv run ruff format src/ tests/
-	uv run ruff check --fix src/ tests/
+	uv run ruff format src/ tests/ examples/
+	uv run ruff check --fix src/ tests/ examples/
 
 lint: ## Check code with ruff
-	uv run ruff check src/ tests/
+	uv run ruff check src/ tests/ examples/
 
 type-check: ## Run mypy type checking
 	uv run mypy src/

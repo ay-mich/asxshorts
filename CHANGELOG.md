@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fix `percent_short` percentage-point units, Polars 1.x float filtering, weekday selection, pandas `groupby(..., observed=False)`, and `ShortsClient` context-manager cleanup across `examples/`, and include `examples/` in Ruff lint checks.
+
 - Add structured `MissingDateReason` and `MissingDateInfo` entries to `RangeResult.missing_dates`, add `RangeResult.transient_failed_dates`, distinguish transient ASIC index errors (`FetchError`/`RateLimitError`) from absent dates (`NotFoundError`) in `AsicResolver`, and print per-date missing reasons, JSON `missing_dates`, and copy-paste retry commands in CLI `fetch-range`/`range`.
 - Route CLI status output and diagnostics to `stderr` (with `--quiet`/`-q` suppression and `WARNING`/`ERROR` default logging levels), close `ShortsClient` sessions via `with` context managers across CLI commands, add `--timeout` and `--retries` options to `fetch`/`fetch-range`/`range`, and support `today`/`yesterday` relative dates in `fetch-range` and `range`.
 - Add `available_dates()` and `latest_date()` to `AsicResolver` and `CompositeResolver`, `ShortsClient.latest_available_date()` and `ShortsClient.fetch_latest()`, and `asxshorts fetch latest` to discover and fetch the newest published ASIC report.

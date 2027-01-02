@@ -31,19 +31,28 @@ from datetime import date, timedelta
 from asxshorts import ShortsClient
 from asxshorts.errors import FetchError, NotFoundError
 
+
+def recent_weekday(days_ago: int = 20, *, today: date | None = None) -> date:
+    """Return a recent weekday at least ``days_ago`` days in the past."""
+    candidate = (today or date.today()) - timedelta(days=days_ago)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 print("🚀 ASX Shorts Package - Basic Usage Examples")
 print("=" * 50)
 
 # %% [markdown]
 """
 ## 🔧 Client Initialization
-Create a ShortsClient instance. This handles all data fetching and caching automatically.
+Create a ShortsClient instance using a context manager so the HTTP session is
+closed automatically.
 """
 
 # %%
-# Create the client - this is your main interface to ASX short selling data
-client = ShortsClient()
-print("✅ ShortsClient initialized successfully!")
+with ShortsClient() as client:
+    print("✅ ShortsClient initialized successfully!")
 
 # %% [markdown]
 """
@@ -52,13 +61,14 @@ Retrieve short selling data for a specific date. We'll use a recent business day
 """
 
 # %%
-# Use a recent business day (20 days ago to ensure data exists)
-target_date = date.today() - timedelta(days=20)
+# Use a recent weekday to ensure data exists
+target_date = recent_weekday()
 print(f"📅 Fetching data for: {target_date}")
 
 try:
     # Fetch data for the target date
-    result = client.fetch_day(target_date)
+    with ShortsClient() as client:
+        result = client.fetch_day(target_date)
 
     print(f"✅ Success! Found {result.record_count} records")
     print(f"🗄️ Data source: {'Cache' if result.from_cache else 'Network'}")
@@ -94,7 +104,8 @@ print(f"📊 Fetching data range: {start_date} to {end_date}")
 
 try:
     # Fetch data for the date range
-    range_result = client.fetch_range(start_date, end_date)
+    with ShortsClient() as client:
+        range_result = client.fetch_range(start_date, end_date)
 
     print(f"✅ Success! Found {range_result.total_records} total records")
     print(f"📅 Date range covers {len(range_result.results)} days")
@@ -120,32 +131,33 @@ import time
 print("⚡ Cache Performance Demonstration")
 print("-" * 35)
 
-# First fetch (will cache the data)
-print(f"🌐 First fetch for {target_date} (from network)...")
-start_time = time.time()
-try:
-    first_result = client.fetch_day(target_date)
-    first_duration = time.time() - start_time
-    print(f"✅ Completed in {first_duration:.4f} seconds")
-except Exception as e:
-    print(f"❌ Error: {e}")
-    first_duration = None
+with ShortsClient() as client:
+    # First fetch (will cache the data)
+    print(f"🌐 First fetch for {target_date} (from network)...")
+    start_time = time.time()
+    try:
+        first_result = client.fetch_day(target_date)
+        first_duration = time.time() - start_time
+        print(f"✅ Completed in {first_duration:.4f} seconds")
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        first_duration = None
 
-# Second fetch (should use cache)
-print(f"\n💾 Second fetch for {target_date} (from cache)...")
-start_time = time.time()
-try:
-    second_result = client.fetch_day(target_date)
-    second_duration = time.time() - start_time
-    print(f"✅ Completed in {second_duration:.4f} seconds")
+    # Second fetch (should use cache)
+    print(f"\n💾 Second fetch for {target_date} (from cache)...")
+    start_time = time.time()
+    try:
+        second_result = client.fetch_day(target_date)
+        second_duration = time.time() - start_time
+        print(f"✅ Completed in {second_duration:.4f} seconds")
 
-    # Calculate speedup
-    if first_duration and second_duration > 0:
-        speedup = first_duration / second_duration
-        print(f"🚀 Cache speedup: {speedup:.1f}x faster!")
+        # Calculate speedup
+        if first_duration and second_duration > 0:
+            speedup = first_duration / second_duration
+            print(f"🚀 Cache speedup: {speedup:.1f}x faster!")
 
-except Exception as e:
-    print(f"❌ Error: {e}")
+    except Exception as e:
+        print(f"❌ Error: {e}")
 
 # %% [markdown]
 """
@@ -162,26 +174,27 @@ def demonstrate_error_handling():
 
     # Test scenarios
     test_cases = [
-        ("Recent date", date.today() - timedelta(days=1)),
+        ("Recent weekday", recent_weekday(days_ago=3)),
         ("Weekend date", date(2024, 1, 6)),  # Saturday
         ("Very old date", date(2020, 1, 1)),  # Likely no data
     ]
 
-    for description, test_date in test_cases:
-        print(f"\n🧪 Testing {description}: {test_date}")
+    with ShortsClient() as client:
+        for description, test_date in test_cases:
+            print(f"\n🧪 Testing {description}: {test_date}")
 
-        try:
-            result = client.fetch_day(test_date)
-            print(f"   ✅ Success: {result.record_count} records")
+            try:
+                result = client.fetch_day(test_date)
+                print(f"   ✅ Success: {result.record_count} records")
 
-        except NotFoundError:
-            print("   📅 No data available (weekend/holiday/no trading)")
+            except NotFoundError:
+                print("   📅 No data available (weekend/holiday/no trading)")
 
-        except FetchError as e:
-            print(f"   ⚠️ Fetch error: {e}")
+            except FetchError as e:
+                print(f"   ⚠️ Fetch error: {e}")
 
-        except Exception as e:
-            print(f"   ❌ Unexpected error: {type(e).__name__}: {e}")
+            except Exception as e:
+                print(f"   ❌ Unexpected error: {type(e).__name__}: {e}")
 
 
 # Run the error handling demo

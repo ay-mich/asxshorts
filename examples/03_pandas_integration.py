@@ -60,9 +60,15 @@ if not HAS_PANDAS:
     print("❌ This example requires pandas. Install with: pip install pandas")
     exit(1)
 
-# Initialize client and adapter
-client = ShortsClient()
-adapter = create_pandas_adapter()
+
+def recent_weekday(days_ago: int = 20, *, today: date | None = None) -> date:
+    """Return a recent weekday at least ``days_ago`` days in the past."""
+    candidate = (today or date.today()) - timedelta(days=days_ago)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 print("🚀 Pandas Integration Examples - ASX Short Selling")
 print("=" * 50)
 
@@ -79,12 +85,14 @@ def basic_dataframe_operations() -> pd.DataFrame | None:
     print("\n🐼 Basic Pandas DataFrame Operations")
     print("-" * 40)
 
-    # Fetch recent data
-    target_date = date.today() - timedelta(days=20)
+    # Fetch recent weekday data
+    target_date = recent_weekday()
 
     try:
         # Use PandasAdapter to fetch data directly as DataFrame
-        df = adapter.fetch_day_df(target_date)
+        with ShortsClient() as client:
+            adapter = create_pandas_adapter(client)
+            df = adapter.fetch_day_df(target_date)
 
         if df is None or df.empty:
             print(f"❌ No data available for {target_date}")
@@ -143,27 +151,25 @@ def filtering_and_analysis(df: pd.DataFrame) -> None:
             f"⚠️  Filtered out {filtered_count} records with non-numeric percent_short values"
         )
 
-    # Basic filtering (using decimal thresholds: 0.10 = 10%)
-    high_short = numeric_df[numeric_df["percent_short"] > 0.10]
+    # Basic filtering (percentage points: 10.0 = 10%)
+    high_short = numeric_df[numeric_df["percent_short"] > 10.0]
     print(f"📈 Stocks with >10% short interest: {len(high_short)}")
 
     # Multiple conditions
     extreme_short = numeric_df[
-        (numeric_df["percent_short"] > 0.20) & (numeric_df["issued_shares"] > 1000000)
+        (numeric_df["percent_short"] > 20.0) & (numeric_df["issued_shares"] > 1000000)
     ]
     print(f"🚨 High-volume stocks with >20% short: {len(extreme_short)}")
 
     # Top performers
     top_10_short = numeric_df.nlargest(10, "percent_short")
     print("\n🔥 Top 10 Most Shorted Stocks:")
-    for idx, row in top_10_short.iterrows():
-        print(
-            f"   {row['asx_code']}: {row['percent_short'] * 100:.2f}%"
-        )  # Convert to percentage for display
+    for _idx, row in top_10_short.iterrows():
+        print(f"   {row['asx_code']}: {row['percent_short']:.2f}%")
 
-    # Statistical analysis by ranges (using decimal bins)
+    # Statistical analysis by ranges (percentage points)
     print("\n📊 Short Interest Distribution:")
-    bins = [0, 0.05, 0.10, 0.15, 0.20, float("inf")]  # Decimal format
+    bins = [0, 5.0, 10.0, 15.0, 20.0, float("inf")]  # Percentage points
     labels = ["0-5%", "5-10%", "10-15%", "15-20%", "20%+"]
     numeric_df["short_range"] = pd.cut(
         numeric_df["percent_short"], bins=bins, labels=labels, right=False
@@ -200,12 +206,14 @@ def time_series_analysis() -> pd.DataFrame | None:
     print("-" * 25)
 
     # Fetch data for multiple days
-    end_date = date.today() - timedelta(days=20)
+    end_date = recent_weekday()
     start_date = end_date - timedelta(days=10)
 
     try:
         # Use PandasAdapter to fetch range data directly as DataFrame
-        combined_df = adapter.fetch_range_df(start_date, end_date)
+        with ShortsClient() as client:
+            adapter = create_pandas_adapter(client)
+            combined_df = adapter.fetch_range_df(start_date, end_date)
 
         if combined_df is None or combined_df.empty:
             print(f"❌ No data available for range {start_date} to {end_date}")
@@ -307,11 +315,12 @@ def advanced_pandas_operations(df: pd.DataFrame) -> None:
     numeric_mask = pd.to_numeric(df["percent_short"], errors="coerce").notna()
     df = df[numeric_mask].copy()
 
-    # Categorize by short interest level (using decimal thresholds)
+    # Categorize by short interest level (percentage points: 5%, 10%, 20%)
     df["short_category"] = pd.cut(
         df["percent_short"],
-        bins=[0, 0.05, 0.10, 0.20, float("inf")],  # Decimal format: 5%, 10%, 20%
+        bins=[0, 5.0, 10.0, 20.0, float("inf")],  # Percentage points
         labels=["Low", "Medium", "High", "Extreme"],
+        right=False,
     )
 
     # Categorize by market cap (if available)
@@ -327,7 +336,7 @@ def advanced_pandas_operations(df: pd.DataFrame) -> None:
     # Group by analysis
     print("📊 Short Interest by Category:")
     category_stats = (
-        df.groupby("short_category")
+        df.groupby("short_category", observed=False)
         .agg({"percent_short": ["count", "mean", "median"], "asx_code": "count"})
         .round(2)
     )
