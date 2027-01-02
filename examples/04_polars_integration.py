@@ -61,9 +61,15 @@ if not HAS_POLARS:
     print("❌ This example requires Polars. Install with: pip install polars")
     exit(1)
 
-# Initialize client and adapter
-client = ShortsClient()
-adapter = create_polars_adapter()
+
+def recent_weekday(days_ago: int = 20, *, today: date | None = None) -> date:
+    """Return a recent weekday at least ``days_ago`` days in the past."""
+    candidate = (today or date.today()) - timedelta(days=days_ago)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 print("⚡ Polars Integration Examples - ASX Short Selling")
 print("=" * 50)
 
@@ -80,12 +86,14 @@ def basic_polars_operations() -> pl.DataFrame | None:
     print("\n⚡ Basic Polars DataFrame Operations")
     print("-" * 40)
 
-    # Fetch recent data
-    target_date = date.today() - timedelta(days=20)
+    # Fetch recent weekday data
+    target_date = recent_weekday()
 
     try:
         # Fetch data directly as Polars DataFrame
-        df = adapter.fetch_day_df(target_date)
+        with ShortsClient() as client:
+            adapter = create_polars_adapter(client)
+            df = adapter.fetch_day_df(target_date)
 
         if df is None or df.is_empty():
             print(f"❌ No data available for {target_date}")
@@ -137,15 +145,9 @@ def high_performance_filtering(df: pl.DataFrame) -> None:
     print("-" * 32)
 
     # Filter out non-numeric percent_short values first
-    numeric_df = (
-        df.filter(pl.col("percent_short").is_not_null())
-        .with_columns(pl.col("percent_short").cast(pl.String))  # Cast to string first
-        .filter(pl.col("percent_short") != "-")  # Now we can safely compare strings
-        .with_columns(
-            pl.col("percent_short").cast(pl.Float64, strict=False)
-        )  # Then cast to float
-        .filter(pl.col("percent_short").is_not_null())  # Filter out failed conversions
-    )
+    numeric_df = df.with_columns(
+        pl.col("percent_short").cast(pl.Float64, strict=False)
+    ).filter(pl.col("percent_short").is_not_null())
 
     print(f"📊 Working with {len(numeric_df)} records with valid percent_short data")
 
@@ -214,12 +216,14 @@ def lazy_evaluation_example() -> pl.LazyFrame | None:
     print("-" * 27)
 
     # Fetch data for multiple days
-    end_date = date.today() - timedelta(days=20)
+    end_date = recent_weekday()
     start_date = end_date - timedelta(days=10)
 
     try:
         # Fetch range data directly as Polars DataFrame
-        combined_df = adapter.fetch_range_df(start_date, end_date)
+        with ShortsClient() as client:
+            adapter = create_polars_adapter(client)
+            combined_df = adapter.fetch_range_df(start_date, end_date)
 
         if combined_df is None or combined_df.is_empty():
             print(f"❌ No data available for range {start_date} to {end_date}")
@@ -239,17 +243,8 @@ def lazy_evaluation_example() -> pl.LazyFrame | None:
 
         # Build complex query with lazy evaluation
         complex_query = (
-            lazy_df.filter(pl.col("percent_short").is_not_null())
-            .with_columns(
-                pl.col("percent_short").cast(pl.String)
-            )  # Cast to string first
-            .filter(pl.col("percent_short") != "-")  # Filter out non-numeric values
-            .with_columns(
-                pl.col("percent_short").cast(pl.Float64, strict=False)
-            )  # Cast to float
-            .filter(
-                pl.col("percent_short").is_not_null()
-            )  # Filter out failed conversions
+            lazy_df.with_columns(pl.col("percent_short").cast(pl.Float64, strict=False))
+            .filter(pl.col("percent_short").is_not_null())
             .filter(pl.col("percent_short") > 5.0)  # Filter early
             .with_columns(
                 [
@@ -422,27 +417,26 @@ def performance_comparison() -> None:
     print("-" * 47)
 
     # Get data for comparison
-    target_date = date.today() - timedelta(days=20)
+    target_date = recent_weekday()
 
     try:
-        # Create both adapters
-        polars_adapter = create_polars_adapter()
-
         # Import pandas adapter
         from asxshorts import create_pandas_adapter
-
-        pandas_adapter = create_pandas_adapter()
 
         # Test 1: DataFrame creation
         print("\n🔄 Test 1: DataFrame Creation")
 
-        start_time = time.time()
-        polars_df = polars_adapter.fetch_day_df(target_date)
-        polars_creation_time = time.time() - start_time
+        with ShortsClient() as client:
+            polars_adapter = create_polars_adapter(client)
+            pandas_adapter = create_pandas_adapter(client)
 
-        start_time = time.time()
-        pandas_df = pandas_adapter.fetch_day_df(target_date)
-        pandas_creation_time = time.time() - start_time
+            start_time = time.time()
+            polars_df = polars_adapter.fetch_day_df(target_date)
+            polars_creation_time = time.time() - start_time
+
+            start_time = time.time()
+            pandas_df = pandas_adapter.fetch_day_df(target_date)
+            pandas_creation_time = time.time() - start_time
 
         if polars_df is None or pandas_df is None:
             print("❌ No data available for performance comparison")
@@ -460,30 +454,18 @@ def performance_comparison() -> None:
         start_time = time.time()
         # Filter non-numeric values and apply threshold (percentage points)
         polars_filtered = (
-            polars_df.filter(pl.col("percent_short").is_not_null())
-            .with_columns(
-                pl.col("percent_short").cast(pl.String)
-            )  # Cast to string first
-            .filter(pl.col("percent_short") != "-")  # Filter out non-numeric values
-            .with_columns(
+            polars_df.with_columns(
                 pl.col("percent_short").cast(pl.Float64, strict=False)
-            )  # Cast to float
-            .filter(
-                pl.col("percent_short").is_not_null()
-            )  # Filter out failed conversions
-            .filter(pl.col("percent_short") > 10.0)  # Apply threshold
+            )
+            .filter(pl.col("percent_short").is_not_null())
+            .filter(pl.col("percent_short") > 10.0)
         )
         polars_filter_time = time.time() - start_time
 
         start_time = time.time()
         # Filter non-numeric values and apply threshold (percentage points)
-        numeric_mask = (pandas_df["percent_short"] != "-") & pandas_df[
-            "percent_short"
-        ].notna()
-        pandas_filtered = pandas_df[
-            numeric_mask
-            & (pd.to_numeric(pandas_df["percent_short"], errors="coerce") > 10.0)
-        ]
+        numeric_percent = pd.to_numeric(pandas_df["percent_short"], errors="coerce")
+        pandas_filtered = pandas_df[numeric_percent.notna() & (numeric_percent > 10.0)]
         pandas_filter_time = time.time() - start_time
 
         print(f"   Polars: {polars_filter_time:.4f}s ({len(polars_filtered)} results)")

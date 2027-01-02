@@ -7,6 +7,7 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'examples/**'
       - 'README.md'
       - 'pyproject.toml'
       - 'requirements*.txt'
@@ -45,8 +46,8 @@ jobs:
         run: uv pip install --dry-run -r requirements-dev.txt
       - name: Lint (ruff)
         run: |
-          uv run --no-sync ruff format --check src/ tests/
-          uv run --no-sync ruff check src/ tests/
+          uv run --no-sync ruff format --check src/ tests/ examples/
+          uv run --no-sync ruff check src/ tests/ examples/
       - name: Type check (mypy)
         run: uv run --no-sync mypy src/
       - name: Security scan (bandit, advisory)

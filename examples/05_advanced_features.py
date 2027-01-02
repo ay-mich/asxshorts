@@ -74,6 +74,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+def recent_weekday(days_ago: int = 20, *, today: date | None = None) -> date:
+    """Return a recent weekday at least ``days_ago`` days in the past."""
+    candidate = (today or date.today()) - timedelta(days=days_ago)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 print("🚀 Advanced Features Examples - ASX Short Selling")
 print("=" * 50)
 
@@ -90,79 +99,77 @@ def cache_management_examples():
     print("\n💾 Cache Management Examples")
     print("-" * 32)
 
-    # Create client with default caching
-    client = ShortsClient()
-
     # Test cache behavior
-    target_date = date.today() - timedelta(days=20)
+    target_date = recent_weekday()
 
     print(f"🔍 Testing cache behavior for {target_date}")
 
-    # First fetch - should hit the network
-    start_time = time.time()
-    try:
-        result1 = client.fetch_day(target_date)
-        first_fetch_time = time.time() - start_time
+    with ShortsClient() as client:
+        # First fetch - should hit the network
+        start_time = time.time()
+        try:
+            result1 = client.fetch_day(target_date)
+            first_fetch_time = time.time() - start_time
+            print(
+                f"✅ First fetch: {first_fetch_time:.3f}s ({len(result1.records)} records)"
+            )
+        except (NotFoundError, FetchError) as e:
+            print(f"❌ First fetch failed: {e}")
+            return
+
+        # Second fetch - should use cache
+        start_time = time.time()
+        try:
+            result2 = client.fetch_day(target_date)
+            second_fetch_time = time.time() - start_time
+            print(f"⚡ Second fetch (cached): {second_fetch_time:.3f}s")
+
+            # Calculate speedup
+            if second_fetch_time > 0:
+                speedup = first_fetch_time / second_fetch_time
+                print(f"🚀 Cache speedup: {speedup:.1f}x faster")
+
+        except (NotFoundError, FetchError) as e:
+            print(f"❌ Second fetch failed: {e}")
+
+        # Cache statistics
+        print("\n📊 Cache Performance:")
+        print(f"   Network fetch: {first_fetch_time:.3f}s")
+        print(f"   Cached fetch: {second_fetch_time:.3f}s")
         print(
-            f"✅ First fetch: {first_fetch_time:.3f}s ({len(result1.records)} records)"
+            f"   Data consistency: {'✅ Identical' if len(result1.records) == len(result2.records) else '❌ Different'}"
         )
-    except (NotFoundError, FetchError) as e:
-        print(f"❌ First fetch failed: {e}")
-        return
 
-    # Second fetch - should use cache
-    start_time = time.time()
-    try:
-        result2 = client.fetch_day(target_date)
-        second_fetch_time = time.time() - start_time
-        print(f"⚡ Second fetch (cached): {second_fetch_time:.3f}s")
+        # Demonstrate cache warming for date ranges
+        print("\n🔥 Cache Warming Strategy:")
+        end_date = recent_weekday()
+        start_date = end_date - timedelta(days=5)
 
-        # Calculate speedup
-        if second_fetch_time > 0:
-            speedup = first_fetch_time / second_fetch_time
-            print(f"🚀 Cache speedup: {speedup:.1f}x faster")
+        warm_start = time.time()
+        try:
+            range_result = client.fetch_range(start_date, end_date)
+            warm_time = time.time() - warm_start
 
-    except (NotFoundError, FetchError) as e:
-        print(f"❌ Second fetch failed: {e}")
+            total_records = sum(
+                len(daily_result.records)
+                for daily_result in range_result.results.values()
+                if daily_result.records
+            )
+            print(
+                f"✅ Warmed cache for {len(range_result.results)} days in {warm_time:.3f}s"
+            )
+            print(f"   Total records cached: {total_records}")
 
-    # Cache statistics
-    print("\n📊 Cache Performance:")
-    print(f"   Network fetch: {first_fetch_time:.3f}s")
-    print(f"   Cached fetch: {second_fetch_time:.3f}s")
-    print(
-        f"   Data consistency: {'✅ Identical' if len(result1.records) == len(result2.records) else '❌ Different'}"
-    )
+            # Now individual fetches should be fast
+            individual_start = time.time()
+            for single_date in list(range_result.results)[:3]:
+                client.fetch_day(single_date)
+            individual_time = time.time() - individual_start
 
-    # Demonstrate cache warming for date ranges
-    print("\n🔥 Cache Warming Strategy:")
-    end_date = date.today() - timedelta(days=20)
-    start_date = end_date - timedelta(days=5)
+            print(f"⚡ 3 individual fetches from cache: {individual_time:.3f}s")
 
-    warm_start = time.time()
-    try:
-        range_result = client.fetch_range(start_date, end_date)
-        warm_time = time.time() - warm_start
-
-        total_records = sum(
-            len(daily_result.records)
-            for daily_result in range_result.results.values()
-            if daily_result.records
-        )
-        print(
-            f"✅ Warmed cache for {len(range_result.results)} days in {warm_time:.3f}s"
-        )
-        print(f"   Total records cached: {total_records}")
-
-        # Now individual fetches should be fast
-        individual_start = time.time()
-        for single_date in [start_date + timedelta(days=i) for i in range(3)]:
-            client.fetch_day(single_date)
-        individual_time = time.time() - individual_start
-
-        print(f"⚡ 3 individual fetches from cache: {individual_time:.3f}s")
-
-    except (NotFoundError, FetchError) as e:
-        print(f"❌ Cache warming failed: {e}")
+        except (NotFoundError, FetchError) as e:
+            print(f"❌ Cache warming failed: {e}")
 
 
 # Run cache management examples
@@ -212,112 +219,111 @@ def robust_data_fetching():
     print("\n🛡️ Robust Error Handling Examples")
     print("-" * 36)
 
-    client = ShortsClient()
+    with ShortsClient() as client:
+        # Example 1: Retry pattern for single day
+        print("🔄 Testing retry pattern for single day fetch:")
 
-    # Example 1: Retry pattern for single day
-    print("🔄 Testing retry pattern for single day fetch:")
+        def fetch_with_retry():
+            target_date = recent_weekday()
+            return client.fetch_day(target_date)
 
-    def fetch_with_retry():
-        target_date = date.today() - timedelta(days=20)
-        return client.fetch_day(target_date)
+        try:
+            with error_context("Single day fetch with retry"):
+                result = retry_with_backoff(fetch_with_retry)
+                print(f"✅ Successfully fetched {len(result.records)} records")
+        except Exception as e:
+            print(f"❌ All retry attempts failed: {e}")
 
-    try:
-        with error_context("Single day fetch with retry"):
-            result = retry_with_backoff(fetch_with_retry)
-            print(f"✅ Successfully fetched {len(result.records)} records")
-    except Exception as e:
-        print(f"❌ All retry attempts failed: {e}")
+        # Example 2: Graceful degradation for date ranges
+        print("\n🔄 Testing graceful degradation for date range:")
 
-    # Example 2: Graceful degradation for date ranges
-    print("\n🔄 Testing graceful degradation for date range:")
+        end_date = recent_weekday()
+        start_date = end_date - timedelta(days=10)
 
-    end_date = date.today() - timedelta(days=20)
-    start_date = end_date - timedelta(days=10)
+        successful_fetches = []
+        failed_dates = []
 
-    successful_fetches = []
-    failed_dates = []
-
-    with error_context("Date range with graceful degradation"):
-        for single_date in [start_date + timedelta(days=i) for i in range(11)]:
-            try:
-                result = retry_with_backoff(
-                    lambda d=single_date: client.fetch_day(d), max_retries=2
-                )
-                if result.records:
-                    successful_fetches.append((single_date, len(result.records)))
-                    print(f"✅ {single_date}: {len(result.records)} records")
-                else:
+        with error_context("Date range with graceful degradation"):
+            for single_date in [start_date + timedelta(days=i) for i in range(11)]:
+                try:
+                    result = retry_with_backoff(
+                        lambda d=single_date: client.fetch_day(d), max_retries=2
+                    )
+                    if result.records:
+                        successful_fetches.append((single_date, len(result.records)))
+                        print(f"✅ {single_date}: {len(result.records)} records")
+                    else:
+                        failed_dates.append(single_date)
+                        print(f"⚠️ {single_date}: No data available")
+                except Exception as e:
                     failed_dates.append(single_date)
-                    print(f"⚠️ {single_date}: No data available")
-            except Exception as e:
-                failed_dates.append(single_date)
-                print(f"❌ {single_date}: {e}")
+                    print(f"❌ {single_date}: {e}")
 
-    # Summary
-    print("\n📊 Fetch Summary:")
-    print(f"   Successful: {len(successful_fetches)} days")
-    print(f"   Failed: {len(failed_dates)} days")
-    print(
-        f"   Success rate: {len(successful_fetches) / (len(successful_fetches) + len(failed_dates)) * 100:.1f}%"
-    )
+        # Summary
+        print("\n📊 Fetch Summary:")
+        print(f"   Successful: {len(successful_fetches)} days")
+        print(f"   Failed: {len(failed_dates)} days")
+        print(
+            f"   Success rate: {len(successful_fetches) / (len(successful_fetches) + len(failed_dates)) * 100:.1f}%"
+        )
 
-    if successful_fetches:
-        total_records = sum(count for _, count in successful_fetches)
-        print(f"   Total records: {total_records}")
+        if successful_fetches:
+            total_records = sum(count for _, count in successful_fetches)
+            print(f"   Total records: {total_records}")
 
-    # Example 3: Data validation and fallback
-    print("\n✅ Data validation and fallback strategies:")
+        # Example 3: Data validation and fallback
+        print("\n✅ Data validation and fallback strategies:")
 
-    def validate_data(records) -> dict[str, Any]:
-        """Validate fetched data quality."""
-        if not records:
-            return {"valid": False, "reason": "No records"}
+        def validate_data(records) -> dict[str, Any]:
+            """Validate fetched data quality."""
+            if not records:
+                return {"valid": False, "reason": "No records"}
 
-        # Check for reasonable data ranges
-        short_percentages = [
-            r.percent_short
-            for r in records
-            if isinstance(r.percent_short, (int, float))
-        ]
+            # Check for reasonable data ranges
+            short_percentages = [
+                r.percent_short
+                for r in records
+                if isinstance(r.percent_short, (int, float))
+            ]
 
-        if not short_percentages:
-            return {"valid": False, "reason": "No short percentages"}
+            if not short_percentages:
+                return {"valid": False, "reason": "No short percentages"}
 
-        max_short = max(short_percentages)
-        min_short = min(short_percentages)
+            max_short = max(short_percentages)
+            min_short = min(short_percentages)
 
-        # Basic sanity checks
-        if max_short > 100 or min_short < 0:
+            # Basic sanity checks
+            if max_short > 100 or min_short < 0:
+                return {
+                    "valid": False,
+                    "reason": f"Invalid range: {min_short}-{max_short}%",
+                }
+
+            if len(records) < 10:
+                return {"valid": False, "reason": f"Too few records: {len(records)}"}
+
             return {
-                "valid": False,
-                "reason": f"Invalid range: {min_short}-{max_short}%",
+                "valid": True,
+                "record_count": len(records),
+                "short_range": f"{min_short:.2f}-{max_short:.2f}%",
+                "avg_short": sum(short_percentages) / len(short_percentages),
             }
 
-        if len(records) < 10:
-            return {"valid": False, "reason": f"Too few records: {len(records)}"}
+        # Test validation
+        try:
+            result = client.fetch_day(recent_weekday())
+            validation = validate_data(result.records)
 
-        return {
-            "valid": True,
-            "record_count": len(records),
-            "short_range": f"{min_short:.2f}-{max_short:.2f}%",
-            "avg_short": sum(short_percentages) / len(short_percentages),
-        }
+            if validation["valid"]:
+                print("✅ Data validation passed:")
+                print(f"   Records: {validation['record_count']}")
+                print(f"   Short range: {validation['short_range']}")
+                print(f"   Average short: {validation['avg_short']:.2f}%")
+            else:
+                print(f"❌ Data validation failed: {validation['reason']}")
 
-    # Test validation
-    try:
-        result = client.fetch_day(date.today() - timedelta(days=20))
-        validation = validate_data(result.records)
-
-        if validation["valid"]:
-            print("✅ Data validation passed:")
-            print(f"   Records: {validation['record_count']}")
-            print(f"   Short range: {validation['short_range']}")
-            print(f"   Average short: {validation['avg_short']:.2f}%")
-        else:
-            print(f"❌ Data validation failed: {validation['reason']}")
-
-    except Exception as e:
-        print(f"❌ Validation test failed: {e}")
+        except Exception as e:
+            print(f"❌ Validation test failed: {e}")
 
 
 # Run error handling examples
@@ -338,8 +344,6 @@ def performance_monitoring():
 
     if not HAS_PSUTIL:
         print("⚠️ Install psutil for detailed performance monitoring")
-
-    client = ShortsClient()
 
     # Performance monitoring context
     @contextmanager
@@ -369,130 +373,132 @@ def performance_monitoring():
             else:
                 print(f"📊 {operation_name}: {duration:.3f}s")
 
-    # Test 1: Single day fetch optimization
-    with performance_monitor("Single day fetch"):
-        target_date = date.today() - timedelta(days=20)
-        try:
-            result = client.fetch_day(target_date)
-            print(f"✅ Fetched {len(result.records)} records")
-        except Exception as e:
-            print(f"❌ Fetch failed: {e}")
+    with ShortsClient() as client:
+        # Test 1: Single day fetch optimization
+        with performance_monitor("Single day fetch"):
+            target_date = recent_weekday()
+            try:
+                result = client.fetch_day(target_date)
+                print(f"✅ Fetched {len(result.records)} records")
+            except Exception as e:
+                print(f"❌ Fetch failed: {e}")
 
-    # Test 2: Batch processing optimization
-    with performance_monitor("Batch processing (5 days)"):
-        end_date = date.today() - timedelta(days=20)
-        start_date = end_date - timedelta(days=4)
+        # Test 2: Batch processing optimization
+        with performance_monitor("Batch processing (5 days)"):
+            end_date = recent_weekday()
+            start_date = end_date - timedelta(days=4)
 
-        try:
-            # Use range fetch for efficiency
-            range_result = client.fetch_range(start_date, end_date)
-            total_records = sum(
-                len(r.records) for r in range_result.results.values() if r.records
-            )
-            print(
-                f"✅ Batch processed {total_records} records across {len(range_result.results)} days"
-            )
-        except Exception as e:
-            print(f"❌ Batch processing failed: {e}")
-
-    # Test 3: Data processing optimization
-    if HAS_PANDAS and HAS_POLARS:
-        print("\n🏁 DataFrame Processing Comparison:")
-
-        try:
-            target_date = date.today() - timedelta(days=20)
-
-            # Pandas processing
-            with performance_monitor("Pandas processing"):
-                pandas_adapter = create_pandas_adapter()
-                df_pandas = pandas_adapter.fetch_day_df(target_date)
-
-                if df_pandas is not None:
-                    # Filter non-numeric values and apply threshold (0.05 = 5%)
-                    numeric_mask = (df_pandas["percent_short"] != "-") & df_pandas[
-                        "percent_short"
-                    ].notna()
-                    numeric_df = df_pandas[numeric_mask].copy()
-                    numeric_df["percent_short"] = pd.to_numeric(
-                        numeric_df["percent_short"], errors="coerce"
-                    )
-
-                    # Complex operations
-                    filtered = numeric_df[numeric_df["percent_short"] > 0.05]
-                    grouped = filtered.groupby("asx_code").agg(
-                        {"percent_short": ["mean", "max", "std"]}
-                    )
-                    sorted_result = grouped.sort_values(
-                        ("percent_short", "mean"), ascending=False
-                    )
-                    print(f"   Pandas result: {len(sorted_result)} processed records")
-                else:
-                    print(f"   Pandas: No data available for {target_date}")
-
-            with performance_monitor("Polars processing"):
-                polars_adapter = create_polars_adapter()
-                df_polars = polars_adapter.fetch_day_df(target_date)
-
-                if df_polars is not None:
-                    # Same operations in Polars (0.05 = 5%)
-                    result_polars = (
-                        df_polars.filter(
-                            (pl.col("percent_short").is_not_null())
-                            & (pl.col("percent_short") != "-")
-                        )
-                        .with_columns(
-                            pl.col("percent_short").cast(pl.Float64, strict=False)
-                        )
-                        .filter(pl.col("percent_short") > 0.05)
-                        .group_by("asx_code")
-                        .agg(
-                            [
-                                pl.col("percent_short").mean().alias("mean_short"),
-                                pl.col("percent_short").max().alias("max_short"),
-                                pl.col("percent_short").std().alias("std_short"),
-                            ]
-                        )
-                        .sort("mean_short", descending=True)
-                    )
-                    print(f"   Polars result: {len(result_polars)} processed records")
-                else:
-                    print(f"   Polars: No data available for {target_date}")
-
-        except Exception as e:
-            print(f"❌ DataFrame comparison failed: {e}")
-
-    # Test 4: Memory-efficient streaming
-    print("\n🌊 Memory-Efficient Processing:")
-
-    def process_data_streaming(records, chunk_size: int = 100):
-        """Process data in chunks to minimize memory usage."""
-        processed_count = 0
-        high_short_count = 0
-
-        for i in range(0, len(records), chunk_size):
-            chunk = records[i : i + chunk_size]
-
-            # Process chunk
-            for record in chunk:
-                processed_count += 1
-                if (
-                    isinstance(record.percent_short, (int, float))
-                    and record.percent_short > 10.0
-                ):
-                    high_short_count += 1
-
-        return processed_count, high_short_count
-
-    try:
-        result = client.fetch_day(date.today() - timedelta(days=20))
-        if result.records:
-            with performance_monitor("Streaming processing"):
-                processed, high_short = process_data_streaming(result.records)
-                print(
-                    f"✅ Streamed {processed} records, found {high_short} high short interest"
+            try:
+                # Use range fetch for efficiency
+                range_result = client.fetch_range(start_date, end_date)
+                total_records = sum(
+                    len(r.records) for r in range_result.results.values() if r.records
                 )
-    except Exception as e:
-        print(f"❌ Streaming processing failed: {e}")
+                print(
+                    f"✅ Batch processed {total_records} records across {len(range_result.results)} days"
+                )
+            except Exception as e:
+                print(f"❌ Batch processing failed: {e}")
+
+        # Test 3: Data processing optimization
+        if HAS_PANDAS and HAS_POLARS:
+            print("\n🏁 DataFrame Processing Comparison:")
+
+            try:
+                target_date = recent_weekday()
+
+                # Pandas processing
+                with performance_monitor("Pandas processing"):
+                    pandas_adapter = create_pandas_adapter(client)
+                    df_pandas = pandas_adapter.fetch_day_df(target_date)
+
+                    if df_pandas is not None:
+                        # Filter non-numeric values and apply threshold (5.0 = 5%)
+                        numeric_percent = pd.to_numeric(
+                            df_pandas["percent_short"], errors="coerce"
+                        )
+                        numeric_df = df_pandas[numeric_percent.notna()].copy()
+                        numeric_df["percent_short"] = numeric_percent[
+                            numeric_percent.notna()
+                        ]
+
+                        # Complex operations
+                        filtered = numeric_df[numeric_df["percent_short"] > 5.0]
+                        grouped = filtered.groupby("asx_code").agg(
+                            {"percent_short": ["mean", "max", "std"]}
+                        )
+                        sorted_result = grouped.sort_values(
+                            ("percent_short", "mean"), ascending=False
+                        )
+                        print(
+                            f"   Pandas result: {len(sorted_result)} processed records"
+                        )
+                    else:
+                        print(f"   Pandas: No data available for {target_date}")
+
+                with performance_monitor("Polars processing"):
+                    polars_adapter = create_polars_adapter(client)
+                    df_polars = polars_adapter.fetch_day_df(target_date)
+
+                    if df_polars is not None:
+                        # Same operations in Polars (5.0 = 5%)
+                        result_polars = (
+                            df_polars.with_columns(
+                                pl.col("percent_short").cast(pl.Float64, strict=False)
+                            )
+                            .filter(pl.col("percent_short").is_not_null())
+                            .filter(pl.col("percent_short") > 5.0)
+                            .group_by("asx_code")
+                            .agg(
+                                [
+                                    pl.col("percent_short").mean().alias("mean_short"),
+                                    pl.col("percent_short").max().alias("max_short"),
+                                    pl.col("percent_short").std().alias("std_short"),
+                                ]
+                            )
+                            .sort("mean_short", descending=True)
+                        )
+                        print(
+                            f"   Polars result: {len(result_polars)} processed records"
+                        )
+                    else:
+                        print(f"   Polars: No data available for {target_date}")
+
+            except Exception as e:
+                print(f"❌ DataFrame comparison failed: {e}")
+
+        # Test 4: Memory-efficient streaming
+        print("\n🌊 Memory-Efficient Processing:")
+
+        def process_data_streaming(records, chunk_size: int = 100):
+            """Process data in chunks to minimize memory usage."""
+            processed_count = 0
+            high_short_count = 0
+
+            for i in range(0, len(records), chunk_size):
+                chunk = records[i : i + chunk_size]
+
+                # Process chunk
+                for record in chunk:
+                    processed_count += 1
+                    if (
+                        isinstance(record.percent_short, (int, float))
+                        and record.percent_short > 10.0
+                    ):
+                        high_short_count += 1
+
+            return processed_count, high_short_count
+
+        try:
+            result = client.fetch_day(recent_weekday())
+            if result.records:
+                with performance_monitor("Streaming processing"):
+                    processed, high_short = process_data_streaming(result.records)
+                    print(
+                        f"✅ Streamed {processed} records, found {high_short} high short interest"
+                    )
+        except Exception as e:
+            print(f"❌ Streaming processing failed: {e}")
 
 
 # Run performance optimization examples
@@ -655,13 +661,13 @@ def data_validation_examples():
     print("\n✅ Data Validation and Quality Assurance")
     print("-" * 42)
 
-    client = ShortsClient()
     checker = DataQualityChecker()
 
     try:
         # Fetch data for validation
-        target_date = date.today() - timedelta(days=20)
-        result = client.fetch_day(target_date)
+        target_date = recent_weekday()
+        with ShortsClient() as client:
+            result = client.fetch_day(target_date)
 
         if not result.records:
             print("❌ No data available for validation")
@@ -729,18 +735,30 @@ Advanced custom analytics patterns for specialized use cases.
 class ShortSellingAnalyzer:
     """Advanced analytics for short selling data."""
 
-    def __init__(self, use_polars: bool = True):
+    def __init__(self, use_polars: bool = True, client: ShortsClient | None = None):
         self.use_polars = use_polars and HAS_POLARS
-        self.client = ShortsClient()
+        self._owns_client = client is None
+        self.client = client or ShortsClient()
 
         if self.use_polars:
-            self.adapter = create_polars_adapter()
+            self.adapter = create_polars_adapter(self.client)
             print("🚀 Using Polars for high-performance analytics")
         elif HAS_PANDAS:
-            self.adapter = create_pandas_adapter()
+            self.adapter = create_pandas_adapter(self.client)
             print("🐼 Using Pandas for analytics")
         else:
+            if self._owns_client:
+                self.client.__exit__(None, None, None)
             raise RuntimeError("No data processing library available")
+
+    def __enter__(self) -> "ShortSellingAnalyzer":
+        """Context manager entry."""
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Context manager exit - close owned client."""
+        if self._owns_client:
+            self.client.__exit__(exc_type, exc_val, exc_tb)
 
     def analyze_short_squeeze_candidates(
         self, records, min_short_percent: float = 15.0
@@ -952,120 +970,123 @@ def custom_analytics_examples():
     print("\n" + "🔧 Custom Analytics and Processing")
     print("-" * 36)
 
-    # Initialize analyzer
-    try:
-        analyzer = ShortSellingAnalyzer(use_polars=HAS_POLARS)
-    except RuntimeError as e:
-        print(f"❌ Cannot initialize analyzer: {e}")
-        return
-
-    # Fetch data for analysis
-    try:
-        target_date = date.today() - timedelta(days=20)
-        result = analyzer.client.fetch_day(target_date)
-
-        if not result.records:
-            print("❌ No data available for custom analytics")
+    # Initialize analyzer with a managed ShortsClient
+    with ShortsClient() as client:
+        try:
+            analyzer = ShortSellingAnalyzer(use_polars=HAS_POLARS, client=client)
+        except RuntimeError as e:
+            print(f"❌ Cannot initialize analyzer: {e}")
             return
 
-        print(f"📊 Analyzing {len(result.records)} records from {target_date}")
+        # Fetch data for analysis
+        try:
+            target_date = recent_weekday()
+            result = analyzer.client.fetch_day(target_date)
 
-        # 1. Short squeeze candidate analysis
-        print("\n🎯 Short Squeeze Candidate Analysis:")
-        candidates = analyzer.analyze_short_squeeze_candidates(
-            result.records, min_short_percent=15.0
-        )
+            if not result.records:
+                print("❌ No data available for custom analytics")
+                return
 
-        if candidates:
-            print(f"   Found {len(candidates)} potential candidates (>15% short)")
-            print("   Top 5 candidates:")
-            for i, candidate in enumerate(candidates[:5]):
-                print(
-                    f"   {i + 1}. {candidate['asx_code']}: {candidate['percent_short']:.2f}% ({candidate['squeeze_risk']})"
-                )
-        else:
-            print("   No short squeeze candidates found")
+            print(f"📊 Analyzing {len(result.records)} records from {target_date}")
 
-        # 2. Market sentiment analysis
-        print("\n" + "📈 Market Sentiment Analysis:")
-        sentiment = analyzer.calculate_market_sentiment(result.records)
-
-        print(f"   Overall sentiment: {sentiment['market_sentiment']}")
-        print(f"   Average short interest: {sentiment['avg_short']:.2f}%")
-        print(f"   Median short interest: {sentiment['median_short']:.2f}%")
-        print(
-            f"   High short stocks (>10%): {sentiment['high_short_count']} ({sentiment['high_short_ratio'] * 100:.1f}%)"
-        )
-        print(
-            f"   Extreme short stocks (>20%): {sentiment['extreme_short_count']} ({sentiment['extreme_short_ratio'] * 100:.1f}%)"
-        )
-
-        # 3. Sector analysis
-        print("\n" + "🏭 Sector Analysis:")
-        sectors = analyzer.sector_analysis(result.records)
-
-        if sectors:
-            print("   Top 5 sectors by average short interest:")
-            sector_items = (
-                list(sectors.items()) if isinstance(sectors, dict) else sectors
+            # 1. Short squeeze candidate analysis
+            print("\n🎯 Short Squeeze Candidate Analysis:")
+            candidates = analyzer.analyze_short_squeeze_candidates(
+                result.records, min_short_percent=15.0
             )
-            for i, sector_data in enumerate(sector_items[:5]):
-                if isinstance(sector_data, dict):
-                    # Polars format
-                    sector_name = sector_data["sector"]
-                    avg_short = sector_data["avg_short"]
-                    stock_count = sector_data["stock_count"]
-                    high_short = sector_data["high_short_count"]
-                else:
-                    # Pandas format
-                    sector_name, data = sector_data
-                    avg_short = data["avg_short"]
-                    stock_count = data["stock_count"]
-                    high_short = data["high_short_count"]
 
-                print(
-                    f"   {i + 1}. {sector_name}: {avg_short:.2f}% avg ({stock_count} stocks, {high_short} high short)"
-                )
+            if candidates:
+                print(f"   Found {len(candidates)} potential candidates (>15% short)")
+                print("   Top 5 candidates:")
+                for i, candidate in enumerate(candidates[:5]):
+                    print(
+                        f"   {i + 1}. {candidate['asx_code']}: {candidate['percent_short']:.2f}% ({candidate['squeeze_risk']})"
+                    )
+            else:
+                print("   No short squeeze candidates found")
 
-        # 4. Custom risk metrics
-        print("\n" + "⚠️ Risk Metrics:")
+            # 2. Market sentiment analysis
+            print("\n" + "📈 Market Sentiment Analysis:")
+            sentiment = analyzer.calculate_market_sentiment(result.records)
 
-        # Calculate custom risk indicators
-        high_risk_stocks = [
-            r
-            for r in result.records
-            if isinstance(r.percent_short, (int, float)) and r.percent_short > 25.0
-        ]
-        medium_risk_stocks = [
-            r
-            for r in result.records
-            if isinstance(r.percent_short, (int, float))
-            and 15.0 < r.percent_short <= 25.0
-        ]
-
-        total_short_value = sum(
-            r.short_sold for r in result.records if isinstance(r.short_sold, int)
-        )
-        total_market_value = sum(
-            r.issued_shares for r in result.records if isinstance(r.issued_shares, int)
-        )
-
-        print(f"   High risk stocks (>25%): {len(high_risk_stocks)}")
-        print(f"   Medium risk stocks (15-25%): {len(medium_risk_stocks)}")
-        if total_market_value > 0:
+            print(f"   Overall sentiment: {sentiment['market_sentiment']}")
+            print(f"   Average short interest: {sentiment['avg_short']:.2f}%")
+            print(f"   Median short interest: {sentiment['median_short']:.2f}%")
             print(
-                f"   Market short ratio: {(total_short_value / total_market_value) * 100:.2f}%"
+                f"   High short stocks (>10%): {sentiment['high_short_count']} ({sentiment['high_short_ratio'] * 100:.1f}%)"
             )
-
-        # Risk concentration
-        if high_risk_stocks:
-            top_risk_stock = max(high_risk_stocks, key=lambda x: x.percent_short)
             print(
-                f"   Highest risk: {top_risk_stock.asx_code} ({top_risk_stock.percent_short:.2f}%)"
+                f"   Extreme short stocks (>20%): {sentiment['extreme_short_count']} ({sentiment['extreme_short_ratio'] * 100:.1f}%)"
             )
 
-    except Exception as e:
-        print(f"❌ Custom analytics failed: {e}")
+            # 3. Sector analysis
+            print("\n" + "🏭 Sector Analysis:")
+            sectors = analyzer.sector_analysis(result.records)
+
+            if sectors:
+                print("   Top 5 sectors by average short interest:")
+                sector_items = (
+                    list(sectors.items()) if isinstance(sectors, dict) else sectors
+                )
+                for i, sector_data in enumerate(sector_items[:5]):
+                    if isinstance(sector_data, dict):
+                        # Polars format
+                        sector_name = sector_data["sector"]
+                        avg_short = sector_data["avg_short"]
+                        stock_count = sector_data["stock_count"]
+                        high_short = sector_data["high_short_count"]
+                    else:
+                        # Pandas format
+                        sector_name, data = sector_data
+                        avg_short = data["avg_short"]
+                        stock_count = data["stock_count"]
+                        high_short = data["high_short_count"]
+
+                    print(
+                        f"   {i + 1}. {sector_name}: {avg_short:.2f}% avg ({stock_count} stocks, {high_short} high short)"
+                    )
+
+            # 4. Custom risk metrics
+            print("\n" + "⚠️ Risk Metrics:")
+
+            # Calculate custom risk indicators
+            high_risk_stocks = [
+                r
+                for r in result.records
+                if isinstance(r.percent_short, (int, float)) and r.percent_short > 25.0
+            ]
+            medium_risk_stocks = [
+                r
+                for r in result.records
+                if isinstance(r.percent_short, (int, float))
+                and 15.0 < r.percent_short <= 25.0
+            ]
+
+            total_short_value = sum(
+                r.short_sold for r in result.records if isinstance(r.short_sold, int)
+            )
+            total_market_value = sum(
+                r.issued_shares
+                for r in result.records
+                if isinstance(r.issued_shares, int)
+            )
+
+            print(f"   High risk stocks (>25%): {len(high_risk_stocks)}")
+            print(f"   Medium risk stocks (15-25%): {len(medium_risk_stocks)}")
+            if total_market_value > 0:
+                print(
+                    f"   Market short ratio: {(total_short_value / total_market_value) * 100:.2f}%"
+                )
+
+            # Risk concentration
+            if high_risk_stocks:
+                top_risk_stock = max(high_risk_stocks, key=lambda x: x.percent_short)
+                print(
+                    f"   Highest risk: {top_risk_stock.asx_code} ({top_risk_stock.percent_short:.2f}%)"
+                )
+
+        except Exception as e:
+            print(f"❌ Custom analytics failed: {e}")
 
 
 # Run custom analytics examples

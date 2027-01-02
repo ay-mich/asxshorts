@@ -43,8 +43,15 @@ except ImportError:
         "📊 Install matplotlib and seaborn for visualization: pip install matplotlib seaborn"
     )
 
-# Initialize client
-client = ShortsClient()
+
+def recent_weekday(days_ago: int = 20, *, today: date | None = None) -> date:
+    """Return a recent weekday at least ``days_ago`` days in the past."""
+    candidate = (today or date.today()) - timedelta(days=days_ago)
+    while candidate.weekday() >= 5:
+        candidate -= timedelta(days=1)
+    return candidate
+
+
 print("🚀 Data Analysis Examples - ASX Short Selling")
 print("=" * 50)
 
@@ -127,8 +134,9 @@ def analyze_single_day(client: ShortsClient, target_date: date) -> dict[str, Any
 
 
 # Run single day analysis
-target_date = date.today() - timedelta(days=20)
-single_day_stats = analyze_single_day(client, target_date)
+target_date = recent_weekday()
+with ShortsClient() as client:
+    single_day_stats = analyze_single_day(client, target_date)
 
 # %% [markdown]
 """
@@ -213,7 +221,8 @@ def analyze_date_range(
 # Run date range analysis
 end_date = target_date
 start_date = end_date - timedelta(days=7)
-daily_stats = analyze_date_range(client, start_date, end_date)
+with ShortsClient() as client:
+    daily_stats = analyze_date_range(client, start_date, end_date)
 
 # %% [markdown]
 """
@@ -223,7 +232,9 @@ Create charts and plots to visualize short selling patterns.
 
 
 # %%
-def create_visualizations(daily_stats: list[dict[str, Any]]) -> None:
+def create_visualizations(
+    daily_stats: list[dict[str, Any]], client: ShortsClient | None = None
+) -> None:
     """Create visualizations of short selling data."""
     if not HAS_PLOTTING:
         print(
@@ -294,7 +305,11 @@ def create_visualizations(daily_stats: list[dict[str, Any]]) -> None:
         print(f"\n📊 Creating distribution plot for {latest_date}...")
 
         try:
-            result = client.fetch_day(latest_date)
+            if client is None:
+                with ShortsClient() as temp_client:
+                    result = temp_client.fetch_day(latest_date)
+            else:
+                result = client.fetch_day(latest_date)
             if result.records:
                 short_percentages = [
                     rec.percent_short
@@ -332,7 +347,8 @@ def create_visualizations(daily_stats: list[dict[str, Any]]) -> None:
 
 
 # Create visualizations
-create_visualizations(daily_stats)
+with ShortsClient() as client:
+    create_visualizations(daily_stats, client=client)
 
 # %% [markdown]
 """
@@ -408,7 +424,8 @@ def find_short_squeeze_candidates(
 
 
 # Find short squeeze candidates
-find_short_squeeze_candidates(client, target_date, threshold=15.0)
+with ShortsClient() as client:
+    find_short_squeeze_candidates(client, target_date, threshold=15.0)
 
 # %% [markdown]
 """
